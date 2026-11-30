@@ -1,0 +1,97 @@
+# BOLT Commander
+
+<p align="center">
+  <img src="packaging/bolt-commander.png" alt="BOLT Commander thunderbolt icon" width="160" height="160">
+</p>
+
+Unofficial fan app for **Sphero BOLT** and **Sphero BOLT+**. Drive, aim, draw on the matrix / LCD, watch sensors, rebind keys, and use a controller or a Force Band.
+
+Made by **Cookie Gamer**. Not made by or connected to Sphero. Spun off from [Bot Commander](https://github.com/Codelabtechfan/bot-commander) so the BOLT and BOLT+ can have their own app, with the same look and the same connection fixes.
+
+Every GitHub release includes a Windows exe, Linux packages (a Debian `.deb`, an Arch `PKGBUILD` plus a prebuilt `.pkg.tar.zst`, an AppImage, and a portable `.tar.gz`), **and** an Android APK (phones and Chromebooks).
+
+## Features
+- Connects only to Sphero BOLT (`SB-xxxx`) and BOLT+ (`BP-xxxx`), with equal support and no bias
+- BOLT 8x8 RGB LED matrix drawer and a separate BOLT+ 128x128 LCD drawer
+- Aim, drive, surface presets (including the carpet fix), expressions and LEDs
+- All sensors on for both models
+- Rebindable keyboard controls, plus game controllers
+- Force Band control of the BOLT (push, pull, turn)
+- Demo BOLT and Demo BOLT+ buttons so you can try the screens without hardware
+- Debug log with Probe band, Save log, Copy and Share
+- Display / fullscreen options, including Chromebook-friendly Android
+- In-app update checker pointed at this repo
+
+## How to use (Windows 11)
+1. Turn on Bluetooth: Settings > Bluetooth & devices > Bluetooth **On**. Don't pair the robot in Windows; the app connects by itself.
+2. Take your BOLT or BOLT+ off the charger and wake it up (pick up / shake). Keep it close to the PC.
+3. Close the official Sphero app on any phone, otherwise the robot stays connected to the phone.
+4. Double-click `BoltCommander.exe`. If Windows SmartScreen pops up, click **More info > Run anyway**.
+5. Press **SCAN**, then tap your BOLT or BOLT+ to connect. Only one can be connected at a time. **+ Demo BOLT** and **+ Demo BOLT+** let you try the screens with no hardware.
+
+## How to use (Linux)
+Builds are x86_64. Pick one:
+
+- **Debian / Ubuntu and similar:** `sudo apt install ./bolt-commander_<version>_amd64.deb` (or `sudo dpkg -i` that file, then `sudo apt-get install -f` if it asks for BlueZ). Start **BOLT Commander** from the menu, or run `bolt-commander`.
+- **Arch / Manjaro and similar:** `sudo pacman -U bolt-commander-<version>-1-x86_64.pkg.tar.zst`. Or put `PKGBUILD` and `bolt-commander.install` in a folder and run `makepkg -si` (it downloads the portable tarball from the same release).
+- **AppImage:** `chmod +x BoltCommander-<version>-x86_64.AppImage` and run it. No install needed.
+- **Portable tarball:** unpack `BoltCommander-linux-x86_64.tar.gz` and run `./BoltCommander`. `./install.sh` copies it to `~/.local/bin/bolt-commander` and adds a menu entry.
+
+### Bluetooth and udev on Linux
+The robots talk Bluetooth Low Energy through BlueZ. You do **not** pair them in the GNOME/KDE Bluetooth settings; the app connects by itself. Close the official Sphero app on any phone first.
+
+1. Install BlueZ and start the service:
+
+       Debian/Ubuntu:  sudo apt install bluez
+                       sudo systemctl enable --now bluetooth
+       Arch:           sudo pacman -S bluez bluez-utils
+                       sudo systemctl enable --now bluetooth
+
+2. Add your user to the `bluetooth` group, then **log out and back in**:
+
+       sudo usermod -aG bluetooth "$USER"
+
+3. The `.deb` and Arch packages already install udev rules for USB Bluetooth adapters. For the AppImage or tarball, install them once:
+
+       sudo cp udev/99-bolt-commander.rules /etc/udev/rules.d/
+       sudo udevadm control --reload-rules
+       sudo udevadm trigger
+
+   (The rule file is inside the tarball; the same file is in the repo at `packaging/linux/99-bolt-commander.rules`.)
+
+4. Wake the robot, keep it close, and press **SCAN**.
+
+Saves go in `$XDG_CONFIG_HOME/bolt-commander` or `~/.config/bolt-commander`. That folder is separate from Bot Commander.
+
+## How to use (Android / Chromebook)
+1. Install `BoltCommander-<version>.apk` (sideload). On a Chromebook, use the Android container, not Linux / Crostini — Crostini usually cannot see Bluetooth.
+2. Allow Bluetooth (and Location on Android 11 and older — the app does not read your GPS; Android treats a BLE scan as a location scan).
+3. Wake the BOLT or BOLT+, close the official Sphero app, and press **SCAN**.
+4. Keyboard, controllers and the Force Band work the same as on desktop.
+
+Do not pair the robot in the system Bluetooth settings. Play Protect may scan the APK the first time you install it because it does not come from the Play Store; that is Android, not the app.
+
+Saves stay in the app's private storage. They are kept when you install a newer APK over this one.
+
+## Controls
+- **W/S** or arrow keys: forward / back. Reverse rolls straight back without spinning the BOLT around.
+- **A/D** or left/right: turn
+- **Shift**: boost    **R**: reverse    **Q/E**: speed -/+
+- **1–9**: expressions    **H**: aim    **Space**: stop    **Esc**: disconnect
+- **F11**: display mode
+- Open **Keybinds** to change any of these, including controller buttons
+- Force Band: push to drive forward, pull to reverse, left/right to turn
+
+## Android notes
+Almost everything in the desktop app is in the Android build.
+
+- The in-app updater cannot swap the running APK itself. **Update now** opens the new APK download (or the releases page) so you can install it.
+- **Open folder** cannot open a system file manager into private app storage. Use **Save log**, **Copy** or **Share** on the Debug log page instead.
+- **Display** uses immersive fullscreen (hiding the system bars) rather than a desktop-style exclusive/borderless mode, which ChromeOS often rejects in a freeform window. Back returns to a window.
+- A custom 128x128 picture still cannot be sent to a BOLT+ over Bluetooth (the official 8x8 emulator limit).
+- This app has not been tested on every phone. Please test with a real BOLT and send a Save log if something fails.
+
+## License and credits
+Unofficial fan app by Cookie Gamer. Not affiliated with Sphero. Uses no official Sphero artwork. The thunderbolt icon is original to this project.
+
+The Bluetooth connection code carries over the Bot Commander fixes for Android BLE (ClassLoader / HandlerThread, notifications, write-without-response, keep-alive, and true reverse).

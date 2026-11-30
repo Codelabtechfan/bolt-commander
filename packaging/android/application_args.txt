@@ -1,0 +1,1 @@
+android:resizeableActivity="true" android:isGame="true"

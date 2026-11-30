@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=BOLT Commander
+Comment=Unofficial fan app for Sphero BOLT and BOLT+
+Exec=bolt-commander
+Icon=bolt-commander
+Terminal=false
+Categories=Game;
+Keywords=sphero;bolt;bolt+;
+StartupNotify=true

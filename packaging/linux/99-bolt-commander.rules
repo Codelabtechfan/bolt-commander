@@ -1,0 +1,4 @@
+# BOLT Commander — USB Bluetooth adapters for members of the bluetooth group.
+# Sphero BOLT / BOLT+ talk BLE through BlueZ; you do not pair them in the system Bluetooth settings.
+KERNEL=="hci[0-9]*", GROUP="bluetooth", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{bDeviceClass}=="e0", GROUP="bluetooth", MODE="0664", TAG+="uaccess"

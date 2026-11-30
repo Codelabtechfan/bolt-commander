@@ -1,0 +1,10 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: BOLT Commander
+Source: https://github.com/Codelabtechfan/bolt-commander
+Comment: Unofficial fan app for Sphero BOLT and BOLT+. Not affiliated with Sphero. Made by Cookie Gamer.
+
+Files: *
+Copyright: Cookie Gamer and contributors
+License: other
+ This project does not ship a separate license file. It is an unofficial
+ fan app and uses no official Sphero trademarks as its own.

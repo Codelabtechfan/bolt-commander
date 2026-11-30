@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#070E1C"/>
+      <stop offset="100%" stop-color="#0A1A33"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFE828"/>
+      <stop offset="100%" stop-color="#FFC028"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="18" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="220" ry="220" fill="url(#bg)"/>
+  <rect x="10" y="10" width="1004" height="1004" rx="212" ry="212" fill="none" stroke="#2EC8FF" stroke-width="14"/>
+  <polygon points="598.0,90.0 408.0,90.0 300.0,478.0 458.0,478.0 348.0,934.0 742.0,412.0 560.0,412.0 680.0,90.0" fill="#2EC8FF" opacity="0.85" filter="url(#glow)"/>
+  <polygon points="598.0,90.0 408.0,90.0 300.0,478.0 458.0,478.0 348.0,934.0 742.0,412.0 560.0,412.0 680.0,90.0" fill="url(#bolt)"/>
+</svg>

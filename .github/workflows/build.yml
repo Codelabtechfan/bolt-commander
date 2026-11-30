@@ -1,0 +1,200 @@
+name: Build
+on: [push, workflow_dispatch]
+
+jobs:
+  windows:
+    name: Windows exe
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: Verify BLE / drive fixes are present
+        run: python packaging/check_fix_carryover.py
+      - run: pip install -r requirements.txt "pyinstaller>=6.10"
+      - run: >
+          pyinstaller --onefile --windowed --name BoltCommander
+          --icon packaging/bolt-commander.ico
+          --add-data "packaging/bolt-commander.png;packaging"
+          --collect-all spherov2 --collect-all bleak --collect-submodules winrt
+          --hidden-import bleak.backends.winrt
+          --hidden-import modes --hidden-import band --hidden-import updater
+          --hidden-import keybinds --hidden-import display --hidden-import battery
+          --hidden-import bandprobe --hidden-import bots --hidden-import matrix
+          --hidden-import robot_ui --hidden-import compat --hidden-import carpet
+          --hidden-import android_bleak
+          --collect-all certifi --hidden-import typing_extensions --collect-all typing_extensions
+          droid_commander.py
+      - name: Selftest built exe
+        shell: pwsh
+        run: |
+          $env:SDL_VIDEODRIVER="dummy"; $env:SDL_AUDIODRIVER="dummy"
+          $p = Start-Process dist\BoltCommander.exe -ArgumentList "--selftest" -Wait -PassThru
+          Get-Content selftest_log.txt
+          Get-Content selftest_result.txt
+          $v = (Select-String -Path droid_commander.py -Pattern '^VERSION = "(.*)"').Matches[0].Groups[1].Value
+          if ((Get-Content selftest_result.txt) -ne "OK $v") { Write-Error "expected OK $v"; exit 1 }
+      - name: Scan-path smoke test
+        shell: pwsh
+        run: |
+          $env:SDL_VIDEODRIVER="dummy"; $env:SDL_AUDIODRIVER="dummy"
+          $p = Start-Process dist\BoltCommander.exe -ArgumentList "--scan-test" -Wait -PassThru
+          if (Test-Path scan_test_log.txt) { Get-Content scan_test_log.txt }
+          if (Test-Path scan_test_result.txt) { Get-Content scan_test_result.txt }
+          if (-not (Test-Path scan_test_result.txt) -or -not ((Get-Content scan_test_result.txt) -match '^OK ')) { Write-Error "scan-test failed"; exit 1 }
+      - uses: actions/upload-artifact@v4
+        with: {name: BoltCommander-windows, path: dist/BoltCommander.exe}
+      - name: Test update swap helper on real Windows
+        shell: pwsh
+        run: |
+          $d = "$env:RUNNER_TEMP\My Games"; New-Item -ItemType Directory -Force $d | Out-Null
+          Copy-Item C:\Windows\System32\whoami.exe "$d\BoltCommander.exe"
+          Copy-Item C:\Windows\System32\hostname.exe "$env:RUNNER_TEMP\new.exe"
+          $want = (Get-FileHash "$env:RUNNER_TEMP\new.exe").Hash
+          $bat = python -c "import updater; print(updater.write_swap_script(r'$env:RUNNER_TEMP\new.exe', r'$d\BoltCommander.exe', [999999], 'v0.0.1', platform='win32'))"
+          cmd /c $bat
+          Start-Sleep 3
+          Get-Content "$env:TEMP\BoltCommanderUpdate.log"
+          if ((Get-FileHash "$d\BoltCommander.exe").Hash -ne $want) { Write-Error "swap failed"; exit 1 }
+          if (-not (Select-String -Path "$env:TEMP\BoltCommanderUpdate.log" -Pattern "^OK v0.0.1")) { exit 1 }
+
+  linux:
+    name: Linux packages
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: Verify BLE / drive fixes are present
+        run: python packaging/check_fix_carryover.py
+      - name: Install packagers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dpkg-dev fakeroot zstd wget file desktop-file-utils
+      - run: pip install -r requirements.txt "pyinstaller>=6.10"
+      - name: PyInstaller
+        run: >
+          pyinstaller --onefile --windowed --name BoltCommander
+          --add-data packaging/bolt-commander.png:packaging
+          --collect-all spherov2 --collect-all bleak --collect-all dbus_fast --collect-all pygame
+          --hidden-import bleak.backends.bluezdbus
+          --hidden-import modes --hidden-import band --hidden-import updater
+          --hidden-import keybinds --hidden-import display --hidden-import battery
+          --hidden-import bandprobe --hidden-import bots --hidden-import matrix
+          --hidden-import robot_ui --hidden-import compat --hidden-import carpet
+          --hidden-import android_bleak
+          --collect-all certifi --hidden-import typing_extensions --collect-all typing_extensions
+          droid_commander.py
+      - name: Selftest built binary
+        run: |
+          export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
+          chmod +x dist/BoltCommander
+          ./dist/BoltCommander --selftest
+          cat selftest_log.txt
+          cat selftest_result.txt
+          v=$(grep -oP '^VERSION = "\K[^"]+' droid_commander.py)
+          test "$(cat selftest_result.txt)" = "OK $v"
+      - name: Scan-path smoke test
+        run: |
+          export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
+          ./dist/BoltCommander --scan-test
+          test -f scan_test_log.txt && cat scan_test_log.txt || true
+          test -f scan_test_result.txt
+          cat scan_test_result.txt
+          grep -q '^OK ' scan_test_result.txt
+      - name: Build .deb, Arch package, AppImage and tarball
+        run: bash packaging/linux/package.sh dist/BoltCommander
+      - name: Test Linux update swap helper
+        run: |
+          d="${RUNNER_TEMP}/install"
+          mkdir -p "$d"
+          echo old > "$d/BoltCommander"
+          echo new > "${RUNNER_TEMP}/newbin"
+          chmod +x "$d/BoltCommander" "${RUNNER_TEMP}/newbin"
+          script=$(python -c "import updater; print(updater.write_swap_script('${RUNNER_TEMP}/newbin', '$d/BoltCommander', [999999], 'v0.0.1', platform='linux'))")
+          bash "$script"
+          sleep 2
+          cat "${TMPDIR:-/tmp}/BoltCommanderUpdate.log"
+          grep -q '^OK v0.0.1' "${TMPDIR:-/tmp}/BoltCommanderUpdate.log"
+          test "$(cat "$d/BoltCommander")" = "new"
+      - name: Check package contents
+        run: |
+          set -e
+          v=$(grep -oP '^VERSION = "\K[^"]+' droid_commander.py)
+          test -f "dist/linux/BoltCommander-${v}-x86_64.AppImage"
+          test -f dist/linux/BoltCommander-linux-x86_64.tar.gz
+          test -f "dist/linux/bolt-commander_${v}_amd64.deb"
+          test -f "dist/linux/bolt-commander-${v}-1-x86_64.pkg.tar.zst"
+          test -f dist/linux/PKGBUILD
+          test -f dist/linux/bolt-commander.install
+          dpkg-deb -c "dist/linux/bolt-commander_${v}_amd64.deb" | grep -q usr/bin/bolt-commander
+          dpkg-deb -c "dist/linux/bolt-commander_${v}_amd64.deb" | grep -q 99-bolt-commander.rules
+          tar -tzf dist/linux/BoltCommander-linux-x86_64.tar.gz | grep -q BoltCommander
+          grep -q "pkgver=${v}" dist/linux/PKGBUILD
+          zstd -d -c "dist/linux/bolt-commander-${v}-1-x86_64.pkg.tar.zst" | tar -t | grep -q usr/bin/bolt-commander
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BoltCommander-linux
+          path: |
+            dist/linux/BoltCommander-*-x86_64.AppImage
+            dist/linux/BoltCommander-linux-x86_64.tar.gz
+            dist/linux/bolt-commander_*.deb
+            dist/linux/bolt-commander-*-x86_64.pkg.tar.zst
+            dist/linux/PKGBUILD
+            dist/linux/bolt-commander.install
+
+  android:
+    name: Android APK
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "17"}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - name: Verify BLE / drive fixes are present
+        run: python packaging/check_fix_carryover.py
+      - name: Install Buildozer dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends git unzip zip wget rsync \
+            autoconf automake libtool pkg-config zlib1g-dev libncurses5-dev \
+            cmake libffi-dev libssl-dev build-essential ccache libltdl-dev \
+            aapt || true
+          sudo apt-get install -y --no-install-recommends aapt 2>/dev/null || \
+            sudo apt-get install -y --no-install-recommends google-android-build-tools-installer 2>/dev/null || true
+          python -m pip install --upgrade pip
+          python -m pip install "buildozer==1.5.0" "cython>=0.29,<3.1" virtualenv
+      - name: Cache Buildozer / SDK / NDK
+        uses: actions/cache@v4
+        with:
+          path: |
+            .buildozer
+            ~/.buildozer
+          key: buildozer-p4a2024-${{ hashFiles('buildozer.spec', 'requirements.txt', 'packaging/android/**', 'compat.py') }}
+          restore-keys: |
+            buildozer-p4a2024-
+      - name: Build APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: bash packaging/android/build_apk.sh
+      - name: Check APK exists
+        run: |
+          v=$(grep -oP '^VERSION = "\K[^"]+' droid_commander.py)
+          ls -lh dist/android
+          test -f dist/android/BoltCommander-${v}.apk || test -f dist/android/BoltCommander-${v}-debug.apk
+      - uses: actions/upload-artifact@v4
+        if: success() || failure()
+        with:
+          name: BoltCommander-android
+          path: dist/android/*.apk
+      - name: Check APK Python bundle can import bleak
+        run: |
+          v=$(grep -oP '^VERSION = "\K[^"]+' droid_commander.py)
+          apk=dist/android/BoltCommander-${v}.apk
+          test -f "$apk" || apk=dist/android/BoltCommander-${v}-debug.apk
+          python packaging/android/check_apk_imports.py "$apk"
