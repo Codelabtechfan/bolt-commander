@@ -336,6 +336,56 @@ def copy_text(text):
     return False, "no clipboard"
 
 
+def paste_text():
+    """Read plain text from the clipboard, or '' if none is available."""
+    if is_android():
+        try:
+            from jnius import autoclass
+            PythonActivity = autoclass("org.kivy.android.PythonActivity")
+            Context = autoclass("android.content.Context")
+            activity = PythonActivity.mActivity
+            cm = activity.getSystemService(Context.CLIPBOARD_SERVICE)
+            clip = cm.getPrimaryClip()
+            if clip is not None and clip.getItemCount() > 0:
+                return str(clip.getItemAt(0).coerceToText(activity))
+        except Exception:
+            return ""
+        return ""
+    try:
+        import pygame
+        if hasattr(pygame, "scrap"):
+            if not pygame.display.get_init():
+                pygame.display.init()
+            if not pygame.scrap.get_init():
+                pygame.scrap.init()
+            raw = pygame.scrap.get(pygame.SCRAP_TEXT)
+            if raw:
+                return raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    except Exception:
+        pass
+    try:
+        import tkinter
+        r = tkinter.Tk(); r.withdraw()
+        t = r.clipboard_get(); r.destroy()
+        return t or ""
+    except Exception:
+        pass
+    for cmd in (
+        ["wl-paste"],
+        ["xclip", "-selection", "clipboard", "-o"],
+        ["xsel", "--clipboard", "--output"],
+        ["pbpaste"],
+    ):
+        try:
+            import subprocess
+            out = subprocess.run(cmd, capture_output=True, timeout=3)
+            if out.returncode == 0 and out.stdout:
+                return out.stdout.decode("utf-8", "replace")
+        except Exception:
+            continue
+    return ""
+
+
 def share_text(text, title="BOLT Commander log"):
     """Open the Android share sheet with a saved file when possible."""
     text = text if isinstance(text, str) else str(text)

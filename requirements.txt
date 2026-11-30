@@ -5,3 +5,5 @@ numpy
 transforms3d
 certifi
 typing_extensions>=4.7.0
+sounddevice
+vosk

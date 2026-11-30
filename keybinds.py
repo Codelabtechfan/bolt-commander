@@ -12,6 +12,8 @@ DEFAULTS = {  # action: [label, key, key2, pad_button]
     "led_next": ["Next LED colour", "g", None, None], "led_off": ["LED off", "n", None, None],
     "matrix_clear": ["Clear display", "b", None, None], "matrix_icon": ["Next matrix icon", "y", None, None],
     "matrix_text": ["Scroll matrix text", "t", None, None], "sensors": ["Sensors panel", "f8", None, None],
+    "push_to_talk": ["Push to talk (AI)", "v", None, None],
+    "cycle_surface": ["Cycle surface", "f7", None, None],
 }
 for i in range(10):
     DEFAULTS["emote%d" % (i + 1)] = ["Emote %d" % (i + 1), str((i + 1) % 10), None, i if i < 4 else None]

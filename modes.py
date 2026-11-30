@@ -2,8 +2,8 @@
 Drive (free roam) input is in drive_from_keyboard / drive_from_pad so it can be changed on its own."""
 import json, math, os, random, time
 
-MODES = ["Drive", "Patrol", "Path"]  # as in the original app (Drive, Patrol, Draw & Drive)
-MODE_LABELS = {"Drive": "Drive", "Patrol": "Patrol", "Path": "Draw & Drive"}
+MODES = ["Drive", "AI", "Path"]  # Drive, AI (replaces Patrol), Draw & Drive
+MODE_LABELS = {"Drive": "Drive", "AI": "AI", "Path": "Draw & Drive"}
 
 
 # ------------------------------------------------------------ Drive (free roam)
@@ -111,39 +111,56 @@ def drive_from_pad(j, base_heading, max_speed, s=DriveSettings, in_place_reverse
     return base, heading, speed, had, sign
 
 
-# ------------------------------------------------------------ Patrol
-class PatrolMode:
-    name = "Patrol"
+# ------------------------------------------------------------ AI free roam (gentle wander while AI mode is on)
+class AiRoamMode:
+    """Slow wander used only when 'Free roam in AI mode' is on.
+
+    Yields to a manual stick/keys without leaving AI mode, and is paused
+    while the bot is answering Hey BOLT. Collision (bump) makes it back up
+    and turn away. Speeds stay low so the carpet launch ramp can keep up.
+    """
+    name = "AI roam"
+    yields_to_driver = True
+    yields_to_ai = True
 
     def __init__(self, brain):
         self.b = brain
-        self.phase, self.t, self.heading, self.speed = "pause", 0.5, random.uniform(0, 360), 0
-        brain.patrol_bump = False
+        self.phase, self.t = "pause", 0.4
+        h = getattr(getattr(brain, "d", None), "heading", None)
+        self.heading = float(h) if h is not None else random.uniform(0, 360)
+        self.speed = 0
+        self.paused = False
+        brain.roam_bump = False
+        brain.patrol_bump = False  # leftover alias some bump paths still set
 
     def step(self, dt, brain):
+        if self.paused or getattr(brain, "ai_lock", False):
+            return (self.heading, 0)
         self.t -= dt
-        if brain.patrol_bump:
+        bumped = getattr(brain, "roam_bump", False) or getattr(brain, "patrol_bump", False)
+        if bumped:
+            brain.roam_bump = False
             brain.patrol_bump = False
-            self.phase, self.t = "backup", 0.8
+            self.phase, self.t = "backup", 0.7
             self.heading = (self.heading + 180) % 360
-            brain.say("%s backs away from the obstacle." % brain.d.name)
+            try:
+                brain.say("%s turns away from a bump." % brain.d.name)
+            except Exception:
+                pass
         if self.t <= 0:
             if self.phase == "backup":
-                self.heading = (self.heading + random.choice([-1, 1]) * random.uniform(60, 120)) % 360
-                self.phase, self.t = "wander", random.uniform(1.5, 3)
-            elif self.phase == "wander" and random.random() < 0.35:
-                self.phase, self.t = "pause", random.uniform(1.5, 3.5)
-                from droid_commander import pick
-                mood = brain.p.mood
-                brain.emote(pick(brain.d.model, "idle_happy" if mood > 40 else "idle_sad" if mood < -20 else "idle"), xp=0)
+                self.heading = (self.heading + random.choice([-1, 1]) * random.uniform(70, 130)) % 360
+                self.phase, self.t = "wander", random.uniform(2.0, 4.0)
+            elif self.phase == "wander" and random.random() < 0.25:
+                self.phase, self.t = "pause", random.uniform(1.2, 2.8)
             else:
-                self.phase, self.t = "wander", random.uniform(2, 5)
-                self.heading = (self.heading + random.uniform(-100, 100)) % 360
+                self.phase, self.t = "wander", random.uniform(2.0, 4.5)
+                self.heading = (self.heading + random.uniform(-80, 80)) % 360
         if self.phase == "pause":
             return (self.heading, 0)
-        energy = max(0.4, brain.p.energy / 100)  # tired droids patrol slower
-        speed = 90 if self.phase == "backup" else int((50 + 0.5 * max(0, brain.p.mood)) * energy + 20)
-        return (self.heading, min(140, speed))
+        # Gentle: well under the old patrol cap of 140, and easy on carpet.
+        speed = 42 if self.phase == "backup" else 56
+        return (self.heading, speed)
 
 
 # ------------------------------------------------------------ Path (draw to drive)

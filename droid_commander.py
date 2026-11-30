@@ -6,7 +6,7 @@ import carpet
 from compat import is_android
 
 APP = "BOLT Commander"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 APP_FOLDER = "BoltCommander"
 SUPPORTED = ("BOLT", "BOLTPlus")
 ONBOARD_IDLE_MODELS = ("BB9E", "R2D2", "R2Q5")  # spherov2 Animatronic.enable_idle_animations (CID 44)
@@ -97,6 +97,11 @@ def load_app_icon():
 _alog = None
 
 def log(msg):
+    try:
+        import ai_mode
+        msg = ai_mode.redact(msg, getattr(log, "_api_key", "") or "")
+    except Exception:
+        pass
     try:
         lp = os.path.join(data_dir(), "log.txt")
         if os.path.exists(lp) and os.path.getsize(lp) > 2_000_000:
@@ -500,6 +505,9 @@ class MockDroid:
         self.sensors["collision"] = (self.sensors.get("collision") or 0) + 1
         if self.on_collision:
             self.on_collision()
+
+    def diagnose(self):
+        self.calls.append(("diag", None))
 
     def simulate(self, kind):
         if getattr(self, "on_sensor", None):
@@ -1364,6 +1372,11 @@ class RealDroid:
             ch, inten = arg
             if hasattr(api, "send_ir_message"):
                 self._safe(lambda: api.send_ir_message(int(ch), int(inten)), "IR send ch %s" % ch)
+        elif kind == "fn":
+            try:
+                arg()
+            except Exception as e:
+                log("[%s] queued fn failed: %s" % (self.name, e))
         elif kind == "matrix":
             self._do_matrix(api, Color, arg)
 
@@ -1399,8 +1412,9 @@ class RealDroid:
                 except Exception:
                     continue
         elif kind == "scroll":
-            _k, text, rgb, fps = cmd
-            self._safe(lambda: api.scroll_matrix_text(str(text)[:25], C(rgb), int(fps), False), "mx scroll")
+            _k, text, rgb, fps = cmd[:4]
+            wait = bool(cmd[4]) if len(cmd) > 4 else False
+            self._safe(lambda: api.scroll_matrix_text(str(text)[:25], C(rgb), int(fps), wait), "mx scroll")
         elif kind == "char":
             _k, ch, rgb = cmd
             self._safe(lambda: api.set_matrix_character(str(ch)[:1], C(rgb)), "mx char")
@@ -1509,7 +1523,9 @@ class Brain:
         self.signals = []  # things other droids can react to
         import modes
         self.mode = "Drive"
-        self.auto = None  # active autopilot (Patrol/Path/Playback)
+        self.auto = None  # active autopilot (AI roam / Path / Playback)
+        self.ai_lock = False
+        self.roam_bump = False
         self.recorder = modes.Recorder()
         self.path_points = []
         self.panel = "drive"  # sphero-only: drive / lights / sensors
@@ -1524,6 +1540,7 @@ class Brain:
     def _bump(self):
         self.bump_flag = True  # handled on main thread
         self.patrol_bump = True
+        self.roam_bump = True
 
     def _sensor(self, kind):
         self.sensor_q.append(kind)  # handled on main thread
@@ -1532,9 +1549,8 @@ class Brain:
         self.emote(label); self.say("Expression: " + label); self.signals.append("expr")
 
     def react(self, label, xp=0):
-        """Automatic personality reaction - only when Human interactions are on."""
-        if self.p.human_on:
-            self.emote(label, xp=xp)
+        """Kept for compatibility. Automatic human-interaction reactions were removed in v1.1.0."""
+        return
 
     def greet(self):
         if self.d.model in ONBOARD_IDLE_MODELS and hasattr(self.d, "set_onboard_idle"):
@@ -1592,9 +1608,36 @@ class Brain:
         self.auto = None
         if self.recorder.recording:
             self.recorder.stop()
-        self.mode = mode
         if mode == "Patrol":
-            self.auto = modes.PatrolMode(self); self.say("%s starts patrolling." % self.d.name)
+            mode = "AI"
+        self.mode = mode
+
+    def start_ai_roam(self):
+        import modes
+        self.mode = "AI"
+        self.auto = modes.AiRoamMode(self)
+
+    def stop_ai_roam(self):
+        if self.auto and getattr(self.auto, "yields_to_ai", False):
+            self.auto = None
+
+    def scroll_answer(self, text, rgb=(0, 255, 255), fps=18, after=None):
+        """Queue a long answer as back-to-back 25-character scrolls, then run `after`."""
+        import ai_mode
+        chunks = ai_mode.chunk_for_matrix(text)
+        def send(cmd):
+            if hasattr(self.d, "matrix_cmd"):
+                self.d.matrix_cmd(cmd)
+            elif hasattr(self.d, "_enqueue"):
+                self.d._enqueue(("matrix", cmd))
+        send(("clear",))
+        for ch in chunks:
+            send(("scroll", ch, tuple(rgb), fps, True))
+        if after:
+            if hasattr(self.d, "_enqueue"):
+                self.d._enqueue(("fn", after))
+            else:
+                after()
 
     def start_path(self):
         import modes
@@ -1608,21 +1651,33 @@ class Brain:
             self.auto = modes.PlaybackMode(self, events); self.say("%s replays a recording." % self.d.name)
 
     def control(self, dt, heading, speed, had_input):
-        """Combine manual input with the current mode. Any manual input stops an autopilot."""
+        """Combine manual input with the current mode. Any manual input stops a path/playback.
+        AI free-roam yields to the stick without leaving AI mode, and is paused while answering."""
+        if getattr(self, "ai_lock", False):
+            speed = 0
+            had_input = False
+            if self.auto and getattr(self.auto, "yields_to_ai", False):
+                self.update(dt, heading, 0, False)
+                return
         if self.auto:
             if had_input:
-                self.say("%s: %s stopped by you." % (self.d.name, self.auto.name))
-                self.auto = None
-                if self.mode == "Patrol":
-                    self.mode = "Drive"
-            else:
-                out = self.auto.step(dt, self)
-                if out is None:
-                    self.say("%s finished %s." % (self.d.name, self.auto.name.lower())); self.auto = None
-                    heading, speed = (self.d.heading if hasattr(self.d, "heading") else heading), 0
+                if getattr(self.auto, "yields_to_driver", False):
+                    self.auto.paused = True
                 else:
-                    heading, speed = out
-                    self.next_idle = time.time() + 20
+                    self.say("%s: %s stopped by you." % (self.d.name, self.auto.name))
+                    self.auto = None
+            else:
+                if getattr(self.auto, "paused", False) and getattr(self.auto, "yields_to_driver", False):
+                    if time.time() - getattr(self, "last_input", 0) > 0.9:
+                        self.auto.paused = False
+                if self.auto and not getattr(self.auto, "paused", False):
+                    out = self.auto.step(dt, self)
+                    if out is None:
+                        self.say("%s finished %s." % (self.d.name, self.auto.name.lower())); self.auto = None
+                        heading, speed = (self.d.heading if hasattr(self.d, "heading") else heading), 0
+                    else:
+                        heading, speed = out
+                        self.next_idle = time.time() + 20
         if self.recorder.recording:
             self.recorder.tick(heading, speed)
         self.update(dt, heading, int(max(-255, min(255, speed))), had_input)
@@ -1634,7 +1689,14 @@ class Brain:
             self.next_idle = now + random.uniform(15, 30)
         if self.stance == "bipod" and speed > 0:
             self.stance = "tripod"; self.d.set_stance("tripod")
-        if self.assist is not None:
+        if getattr(self, "ai_lock", False):
+            speed = 0
+            if self.assist is not None:
+                try:
+                    self.assist.reset()
+                except Exception:
+                    pass
+        elif self.assist is not None:
             heading, speed, _why = self.assist.step(
                 dt, heading, speed,
                 sensors=getattr(self.d, "sensors", None),
@@ -1656,27 +1718,12 @@ class Brain:
         if self.bump_flag:
             self.bump_flag = False
             self.p.bumps += 1; self.p.nudge(-4)
-            if now - self.last_react > 2:
-                if speed == 0 and self.p.human_on:
-                    self.say("%s felt a nudge." % self.d.name); self.react(pick(self.d.model, "nudge"))
-                self.signals.append("bump")
+            self.signals.append("bump")
         while self.sensor_q:
             k_ = self.sensor_q.pop(0)
-            if self.p.human_on and now - self.last_react > 1.5:
-                self.say({"pickup": "%s was picked up!", "putdown": "%s was put down.", "spin": "%s is being spun around!"}.get(k_, "%s " + k_) % self.d.name)
-                self.react(pick(self.d.model, k_))
             self.signals.append(k_)
-        if speed == 0 and now > self.next_idle and (not self.p.human_on or self.d.model in ONBOARD_IDLE_MODELS):
-            # droids with on-board idle animations do their own idle behaviour (like the official app)
+        if speed == 0 and now > self.next_idle:
             self.next_idle = now + 30
-        elif speed == 0 and now > self.next_idle and not getattr(self, 'social_busy', False):
-            kind = "idle_happy" if self.p.mood > 40 else "idle_sad" if self.p.mood < -20 else "idle"
-            lab = pick(self.d.model, kind)
-            self.say("%s is bored... (%s)" % (self.d.name, lab.lower()) if kind != "idle_happy" else "%s is feeling chatty (%s)" % (self.d.name, lab.lower()))
-            self.emote(lab, xp=0)
-            if self.d.model in ("R2D2", "R2Q5") and random.random() < 0.5:
-                self.turn_dome(random.choice([-90, -45, 45, 90]) - self.dome)
-            self.next_idle = now + random.uniform(20, 45)
 
 
 # ---------------------------------------------------------------- droid interactions (original-app style)
@@ -1743,7 +1790,7 @@ def request_android_permissions():
         "BLUETOOTH", "BLUETOOTH_ADMIN",
         "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION",
         "BLUETOOTH_SCAN", "BLUETOOTH_CONNECT", "BLUETOOTH_ADVERTISE",
-        "INTERNET",
+        "INTERNET", "RECORD_AUDIO",
     ]
     perms = [getattr(Permission, n) for n in names if hasattr(Permission, n)]
     if perms:
@@ -1931,6 +1978,176 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
         state["active"] %= len(bs)
         return bs[state["active"]]
 
+    import ai_mode, mic as micmod
+    ai_cfg = ai_mode.load_settings()
+    if not isinstance(ai_cfg.get("led_color"), (list, tuple)):
+        ai_cfg["led_color"] = list(ai_mode.DEFAULT_AI_LED)
+    # Never auto-pick a named device; None means the OS default microphone.
+    if ai_cfg.get("mic_device") in ("", "default"):
+        ai_cfg["mic_device"] = None
+    log._api_key = ai_cfg.get("api_key") or ""
+    mic_h = micmod.Mic()
+    state["ai_show_key"] = False
+    state["ai_focus"] = None
+    state["ai_test"] = ""
+    state["_ptt_held"] = False
+
+    def save_ai():
+        log._api_key = ai_cfg.get("api_key") or ""
+        ai_mode.save_settings(ai_cfg)
+
+    def ai_targets():
+        bs = [x for x in brains() if x.mode == "AI"]
+        return bs or list(brains())
+
+    def stop_bots_for_ai():
+        """Immediate zero-drive after Hey BOLT / PTT, then attention lights on the full display."""
+        state["ai_lock"] = True
+        rgb = ai_mode.normalize_led(ai_cfg.get("led_color"))
+        for x in ai_targets() or list(brains()):
+            x.ai_lock = True
+            if x.auto and getattr(x.auto, "yields_to_ai", False):
+                x.auto.paused = True
+            elif x.auto:
+                x.auto = None
+            try:
+                h = state["heading"].get(id(x), getattr(x.d, "heading", 0) or 0)
+                x.d.drive(h, 0)
+                x.d.speed_now = 0
+            except Exception:
+                pass
+            ed = (state.get("mx") or {}).get(id(x))
+            x._mx_editor = ed
+            ai_mode.apply_attention_lights(x, rgb)
+        state["status"] = "Hey BOLT — listening..."
+
+    def finish_ai_turn():
+        """Restore normal LEDs after the answer (or an abort) and resume free roam if it's on."""
+        for x in list(brains()):
+            ai_mode.restore_lights(x)
+            x.ai_lock = False
+            if x.auto and getattr(x.auto, "yields_to_ai", False):
+                x.auto.paused = False
+            elif x.mode == "AI" and ai_cfg.get("ai_on") and ai_cfg.get("free_roam"):
+                x.start_ai_roam()
+        state["ai_lock"] = False
+
+    def queue_scroll_answer(text):
+        rgb = ai_mode.normalize_led(ai_cfg.get("led_color"))
+        targets = ai_targets()
+        state["status"] = "BOLT: " + (text[:80] if text else "")
+        if not targets:
+            finish_ai_turn()
+            return
+        last = targets[-1]
+        for x in targets:
+            try:
+                x.scroll_answer(text, rgb=rgb, after=finish_ai_turn if x is last else None)
+            except Exception as e:
+                log("Could not scroll the answer on the BOLT: %s" % e)
+                if x is last:
+                    finish_ai_turn()
+
+    def request_mic_perm():
+        if is_android():
+            try:
+                request_android_permissions()
+            except Exception as e:
+                log("mic permission: %r" % e)
+
+    def sync_ai(brain=None):
+        on = bool(ai_cfg.get("ai_on"))
+        in_ai = [x for x in brains() if x.mode == "AI"]
+        if brain is None and in_ai:
+            brain = in_ai[0]
+        want = on and (brain is not None and brain.mode == "AI")
+        if not selftest_frames:
+            ai_sess.set_enabled(want, mic_on=want)
+        if not want:
+            if brain is not None:
+                brain.stop_ai_roam()
+                brain.ai_lock = False
+                ai_mode.restore_lights(brain)
+            elif not in_ai:
+                for x in brains():
+                    x.stop_ai_roam()
+                    x.ai_lock = False
+                    ai_mode.restore_lights(x)
+            return
+        if ai_cfg.get("free_roam") and not ai_sess.is_busy():
+            brain.start_ai_roam()
+        else:
+            brain.stop_ai_roam()
+
+    def set_bot_mode(brain, mode):
+        if not brain:
+            return
+        prev = brain.mode
+        brain.set_mode(mode)
+        if mode == "AI":
+            sync_ai(brain)
+        elif prev == "AI":
+            brain.stop_ai_roam()
+            brain.ai_lock = False
+            ai_mode.restore_lights(brain)
+            if not any(x.mode == "AI" and ai_cfg.get("ai_on") for x in brains()):
+                if not selftest_frames:
+                    ai_sess.set_enabled(False)
+
+    def set_surface(brain, key):
+        if not brain:
+            return
+        brain.p.surface = carpet.normalize_preset(key)
+        brain.p.save()
+        if getattr(brain, "assist", None) is not None:
+            brain.assist.reset()
+        log("[%s] surface = %s" % (brain.d.name, brain.p.surface))
+
+    def cycle_surface(brain):
+        if not brain or not carpet.is_ball(brain.d.model):
+            return
+        set_surface(brain, carpet.next_preset(getattr(brain.p, "surface", "hard")))
+        state["status"] = "Surface: " + carpet.LABELS.get(brain.p.surface, brain.p.surface)
+
+    def paste_clipboard():
+        try:
+            import display as _disp
+            if hasattr(_disp, "paste_text"):
+                t = _disp.paste_text()
+                if t:
+                    return t
+        except Exception:
+            pass
+        try:
+            import pygame as _pg
+            if hasattr(_pg, "scrap"):
+                if not _pg.scrap.get_init():
+                    _pg.scrap.init()
+                raw = _pg.scrap.get(_pg.SCRAP_TEXT)
+                if raw:
+                    return raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+        except Exception:
+            pass
+        if is_android():
+            try:
+                from jnius import autoclass
+                ctx = autoclass("org.kivy.android.PythonActivity").mActivity
+                cm = ctx.getSystemService(ctx.CLIPBOARD_SERVICE)
+                clip = cm.getPrimaryClip()
+                if clip and clip.getItemCount() > 0:
+                    return str(clip.getItemAt(0).coerceToText(ctx))
+            except Exception:
+                pass
+        return ""
+
+    ai_sess = ai_mode.AiSession(
+        mic_h, lambda: ai_cfg, save_ai, log,
+        stop_bots_for_ai, queue_scroll_answer,
+        on_update=lambda: None,
+        request_mic_perm=request_mic_perm,
+        on_abort=finish_ai_turn,
+    )
+
     def do_scan():
         state["scanning"] = True; state["status"] = "Scanning... keep your droids and robots close and awake"
         def w():
@@ -2044,7 +2261,8 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
 
     help_lines = ["KEYBOARD (drives the connected BOLT)", "W/S or Up/Down: forward / back",
                   "A/D or Left/Right: turn", "Shift: boost   R: reverse   Q/E: speed -/+", "1-9: expressions   H: aim",
-                  "Space: stop   Esc: disconnect   F11: display", "",
+                  "V: push to talk   F7: surface   F11: display",
+                  "Space: stop   Esc: disconnect", "",
                   "CONTROLLERS", "Left stick: drive", "RT: boost   LT: slow   LB: reverse",
                   "A/B/X/Y: expressions   Start: random emote", "Force Band: push / pull / turn the BOLT"]
 
@@ -2133,6 +2351,9 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
         if act == "matrix_text":
             if bots.has_matrix(brain.d.model):
                 txt = editor_for(brain).scroll_text(); flush_matrix(brain); brain.say("Scrolling: " + txt)
+            return True
+        if act == "cycle_surface":
+            cycle_surface(brain)
             return True
         return False
 
@@ -2235,6 +2456,177 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
 
     LOG_VIEW = pygame.Rect(346, 168, 488, 516)
 
+    def draw_ai(ui=None, b=None, th=None):
+        """AI settings and controls. Used as the AI mode tab (replaces Patrol) and as the AI settings page."""
+        compact = ui is not None
+        y = 250 if compact else 104
+        acc = (th["acc"] if th else ACC)
+        dim = (th["dim"] if th else DIM)
+        if not compact:
+            text("AI mode", (346, y), FB, acc); y += 28
+        text("Optional and off by default. After Hey BOLT the bot stops, listens, then scrolls the answer.", (346, y), FS, dim)
+        y += 20
+        def tog(key, extra=None):
+            ai_cfg[key] = not ai_cfg.get(key)
+            save_ai()
+            if extra:
+                extra()
+            bot = b or active()
+            if bot and bot.mode == "AI":
+                sync_ai(bot)
+        on = bool(ai_cfg.get("ai_on"))
+        button((346, y, 150, 30), "AI mode: ON" if on else "AI mode: OFF",
+               lambda: tog("ai_on"), col=(0, 200, 120) if on else (120, 120, 130), f=FS)
+        roam = bool(ai_cfg.get("free_roam"))
+        button((506, y, 200, 30), "Free roam: ON" if roam else "Free roam: OFF",
+               lambda: tog("free_roam"), col=(0, 200, 120) if roam else (120, 120, 130), f=FS)
+        y += 36
+        # Default mic; picker is only an override.
+        devs = [{"id": None, "name": "Default microphone (this device)"}]
+        try:
+            for d in mic_h.devices():
+                if d.get("id") not in (None, "default"):
+                    devs.append(d)
+        except Exception:
+            pass
+        cur_id = ai_cfg.get("mic_device")
+        cur_name = "Default microphone (this device)"
+        for d in devs:
+            if d.get("id") == cur_id:
+                cur_name = d["name"]
+                break
+        if cur_id not in (None, "default") and cur_name.startswith("Default"):
+            cur_name = "Mic %s" % cur_id
+        def cycle_mic():
+            ids = [d["id"] for d in devs]
+            try:
+                i = ids.index(cur_id)
+            except ValueError:
+                i = 0
+            ai_cfg["mic_device"] = ids[(i + 1) % len(ids)]
+            save_ai()
+            if mic_h.running:
+                mic_h.start(ai_cfg.get("mic_device"))
+        def reset_mic():
+            ai_cfg["mic_device"] = None
+            save_ai()
+            if mic_h.running:
+                mic_h.start(None)
+        text("Mic: " + (cur_name[:42]), (346, y), FS, dim)
+        button((346, y + 16, 120, 24), "Other mic", cycle_mic, col=(100, 110, 130), f=FS)
+        button((474, y + 16, 130, 24), "Use default", reset_mic, col=(100, 110, 130), f=FS)
+        lvl = mic_h.level if mic_h.running else 0.0
+        bar(616, y + 18, 140, lvl, (0, 220, 180), None, 12)
+        y += 46
+        # PTT hold button
+        ptt_r = pygame.Rect(346, y, 200, 32)
+        held = bool(state.get("_ptt_held"))
+        pygame.draw.rect(screen, (0, 200, 160) if held else (140, 130, 80), ptt_r, border_radius=8)
+        t_ = FS.render("Push to talk (hold V)", True, (10, 12, 20))
+        screen.blit(t_, t_.get_rect(center=ptt_r.center))
+        state["_ptt_rect"] = ptt_r
+        text(ai_sess.status[:64], (556, y + 6), FS, dim)
+        y += 38
+        heard = (ai_sess.heard or "")[:60]
+        ans = (ai_sess.answer or "")[:60]
+        text("Heard: " + (heard or "—"), (346, y), FS, TXT if heard else dim); y += 18
+        text("Answer: " + (ans or "—"), (346, y), FS, TXT if ans else dim); y += 22
+        # Provider
+        prov = (ai_cfg.get("provider") or "gemini").lower()
+        def set_prov(name):
+            ai_cfg["provider"] = name
+            if name == "gemini" and not (ai_cfg.get("model") or "").lower().startswith("gemini"):
+                ai_cfg["model"] = ai_mode.GEMINI_MODEL_DEFAULT
+            save_ai()
+        button((346, y, 130, 26), "Google Gemini", lambda: set_prov("gemini"),
+               col=acc if prov == "gemini" else (90, 100, 110), f=FS)
+        button((484, y, 180, 26), "OpenAI-compatible", lambda: set_prov("openai"),
+               col=acc if prov == "openai" else (90, 100, 110), f=FS)
+        y += 32
+        # API key field
+        def focus(field):
+            state["ai_focus"] = field
+            state["text_focus"] = None
+        show = bool(state.get("ai_show_key"))
+        key = ai_cfg.get("api_key") or ""
+        shown = key if show else ai_mode.mask_key(key)
+        text("API key (stored only on this device):", (346, y), FS, dim); y += 16
+        kr = pygame.Rect(346, y, 280, 26)
+        pygame.draw.rect(screen, (22, 26, 40), kr, border_radius=6)
+        pygame.draw.rect(screen, acc if state.get("ai_focus") == "api_key" else (70, 80, 100), kr, 1, border_radius=6)
+        screen.blit(FS.render((shown or "click to paste a key")[:40], True, TXT if shown else dim), (352, y + 5))
+        buttons.append((kr, lambda: focus("api_key")))
+        button((634, y, 56, 26), "Show" if not show else "Hide",
+               lambda: state.__setitem__("ai_show_key", not state.get("ai_show_key")), col=(120, 130, 150), f=FS)
+        def do_paste():
+            t = (paste_clipboard() or "").strip()
+            if t:
+                # first line only, strip quotes
+                t = t.splitlines()[0].strip().strip('"').strip("'")
+                ai_cfg["api_key"] = t
+                save_ai()
+                state["status"] = "API key pasted."
+        button((696, y, 60, 26), "Paste", do_paste, col=(0, 180, 160), f=FS)
+        y += 32
+        if prov == "openai":
+            text("Base URL", (346, y), FS, dim)
+            ur = pygame.Rect(420, y - 2, 336, 24)
+            pygame.draw.rect(screen, (22, 26, 40), ur, border_radius=6)
+            pygame.draw.rect(screen, acc if state.get("ai_focus") == "base_url" else (70, 80, 100), ur, 1, border_radius=6)
+            screen.blit(FS.render((ai_cfg.get("base_url") or "")[:48], True, TXT), (426, y + 2))
+            buttons.append((ur, lambda: focus("base_url")))
+            y += 26
+        text("Model", (346, y), FS, dim)
+        model_key = "model" if prov == "gemini" else "openai_model"
+        mr = pygame.Rect(400, y - 2, 356, 24)
+        pygame.draw.rect(screen, (22, 26, 40), mr, border_radius=6)
+        pygame.draw.rect(screen, acc if state.get("ai_focus") == "model" else (70, 80, 100), mr, 1, border_radius=6)
+        screen.blit(FS.render((ai_cfg.get(model_key) or "")[:48], True, TXT), (406, y + 2))
+        buttons.append((mr, lambda: focus("model")))
+        y += 28
+        def do_test():
+            state["ai_test"] = "Testing..."
+            def done(text, err):
+                state["ai_test"] = text or (err or "Test failed")
+            ai_sess.test_key(done)
+        button((346, y, 90, 28), "Test AI", do_test, col=(0, 180, 140), f=FS)
+        speak = bool(ai_cfg.get("speak_answers") or ai_cfg.get("tts"))
+        def tog_speak():
+            v = not speak
+            ai_cfg["speak_answers"] = v
+            ai_cfg["tts"] = v
+            save_ai()
+        button((444, y, 160, 28), "Speak answers: ON" if speak else "Speak answers: OFF",
+               tog_speak, col=(0, 200, 120) if speak else (120, 120, 130), f=FS)
+        text((state.get("ai_test") or "")[:40], (614, y + 6), FS, dim)
+        y += 32
+        sens = float(ai_cfg.get("sensitivity") or 0.55)
+        def adj_s(delta):
+            ai_cfg["sensitivity"] = max(0.15, min(0.95, round(sens + delta, 2)))
+            save_ai()
+        text("Wake sensitivity", (346, y), FS, dim)
+        button((500, y - 2, 28, 24), "-", lambda: adj_s(-0.1), col=(120, 130, 150), f=FS)
+        text("%d%%" % int(sens * 100), (534, y), FS, TXT)
+        button((580, y - 2, 28, 24), "+", lambda: adj_s(0.1), col=(120, 130, 150), f=FS)
+        y += 28
+        text("Attention colour (fills the screen only after Hey BOLT, while it listens):", (346, y), FS, dim)
+        y += 18
+        cur = tuple(ai_mode.normalize_led(ai_cfg.get("led_color")))
+        for i, (name, rgb) in enumerate(ai_mode.AI_LED_PRESETS):
+            on = cur == tuple(rgb)
+            def pick(rgb=rgb):
+                ai_cfg["led_color"] = list(rgb)
+                save_ai()
+            button((346 + i * 122, y, 116, 26), name, pick, col=rgb if not on else acc, f=FS)
+        y += 32
+        if not compact:
+            for line in [
+                "Free key: Google AI Studio  https://aistudio.google.com/apikey  (Gemini).",
+                "Or Groq free tier  https://console.groq.com/keys  with OpenAI-compatible,",
+                "base URL https://api.groq.com/openai/v1  and model llama-3.1-8b-instant.",
+            ]:
+                text(line, (346, y), FS, dim); y += 16
+
     def log_file_text():
         """Full log plus crash note / dump, so Copy/Share is not truncated."""
         parts = []
@@ -2249,12 +2641,24 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
                     parts.append("===== %s =====\n%s" % (name, body))
             except Exception as e:
                 parts.append("===== %s =====\n(could not read: %s)\n" % (name, e))
-        return "".join(parts) if parts else "(no log yet)"
+        raw = "".join(parts) if parts else "(no log yet)"
+        try:
+            return ai_mode.redact(raw, ai_cfg.get("api_key") or "")
+        except Exception:
+            return raw
 
     def draw_log():
         text("Debug log", (346, 104), FB, ACC)
         lp = os.path.join(data_dir(), "log.txt")
-        text("File: " + lp, (346, 138), FS, DIM)
+        def run_diag():
+            b0 = active()
+            if b0 and hasattr(b0.d, "diagnose"):
+                b0.d.diagnose()
+                state["status"] = "Motor test started — watch this log."
+            else:
+                state["status"] = "Connect a BOLT first to run a motor test."
+        button((346, 136, 140, 26), "Motor test (log)", run_diag, col=(255, 190, 70), f=FS)
+        text("File: " + lp, (494, 140), FS, DIM)
         def open_folder():
             folder = data_dir()
             try:
@@ -2449,17 +2853,17 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
                 state["rebind"] = None
             elif ev.type == pygame.KEYDOWN and ev.key == getattr(pygame, "K_AC_BACK", -1):
                 # Android / Chromebook back: leave immersive, then close overlays.
-                if state.get("text_focus") is not None:
+                if state.get("ai_focus"):
+                    state["ai_focus"] = None
+                elif state.get("text_focus") is not None:
                     state["text_focus"].focus_text = False; state["text_focus"] = None
                 elif dset.display == "Fullscreen" and is_android():
                     set_display("Windowed")
                 elif state.get("confirm_sleep"):
                     state["confirm_sleep"] = None
-                elif state.get("settings_for"):
-                    state["settings_for"] = None
                 elif state.get("show_sensors"):
                     state["show_sensors"] = False
-                elif state.get("page") in ("log", "keys", "band"):
+                elif state.get("page") in ("log", "keys", "band", "ai"):
                     state["page"] = "droid"
                 else:
                     running = False
@@ -2471,7 +2875,57 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
                 act, kind = state["rebind"]; state["rebind"] = None
                 if kind == "pad":
                     kb.set_pad(act, ev.button)
+            elif ev.type == getattr(pygame, "TEXTINPUT", -1) and state.get("ai_focus"):
+                field = state["ai_focus"]
+                ch = getattr(ev, "text", "") or ""
+                if ch:
+                    if field == "api_key":
+                        ai_cfg["api_key"] = (ai_cfg.get("api_key") or "") + ch
+                    elif field == "base_url":
+                        ai_cfg["base_url"] = (ai_cfg.get("base_url") or "") + ch
+                    else:
+                        key = "model" if (ai_cfg.get("provider") or "gemini") == "gemini" else "openai_model"
+                        ai_cfg[key] = (ai_cfg.get(key) or "") + ch
+                    save_ai()
+            elif ev.type == pygame.KEYUP:
+                act = kb.action_for_key(pygame.key.name(ev.key))
+                if act == "push_to_talk":
+                    state["_ptt_held"] = False
+                    if not selftest_frames:
+                        ai_sess.push_to_talk(False)
             elif ev.type == pygame.KEYDOWN:
+                if state.get("ai_focus"):
+                    field = state["ai_focus"]
+                    mods = ev.mod & (pygame.KMOD_CTRL | pygame.KMOD_META)
+                    if ev.key == pygame.K_ESCAPE:
+                        state["ai_focus"] = None
+                    elif ev.key == pygame.K_RETURN:
+                        state["ai_focus"] = None
+                        save_ai()
+                    elif ev.key == pygame.K_BACKSPACE:
+                        def _trim(v):
+                            return (v or "")[:-1]
+                        if field == "api_key":
+                            ai_cfg["api_key"] = _trim(ai_cfg.get("api_key"))
+                        elif field == "base_url":
+                            ai_cfg["base_url"] = _trim(ai_cfg.get("base_url"))
+                        else:
+                            key = "model" if (ai_cfg.get("provider") or "gemini") == "gemini" else "openai_model"
+                            ai_cfg[key] = _trim(ai_cfg.get(key))
+                        save_ai()
+                    elif mods and ev.key == pygame.K_v:
+                        t = (paste_clipboard() or "").splitlines()[0].strip().strip('"').strip("'")
+                        if t:
+                            if field == "api_key":
+                                ai_cfg["api_key"] = (ai_cfg.get("api_key") or "") + t
+                            elif field == "base_url":
+                                ai_cfg["base_url"] = (ai_cfg.get("base_url") or "") + t
+                            else:
+                                key = "model" if (ai_cfg.get("provider") or "gemini") == "gemini" else "openai_model"
+                                ai_cfg[key] = (ai_cfg.get(key) or "") + t
+                            save_ai()
+                    # Printable keys are handled by TEXTINPUT to avoid doubles.
+                    continue
                 ed_focus = state.get("text_focus")
                 if ed_focus is not None:
                     if ev.key == pygame.K_ESCAPE:
@@ -2484,6 +2938,11 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
                         ed_focus.text = ((ed_focus.text or "") + ev.unicode)[:25]
                     continue
                 act = kb.action_for_key(pygame.key.name(ev.key))
+                if act == "push_to_talk":
+                    state["_ptt_held"] = True
+                    if not selftest_frames:
+                        ai_sess.push_to_talk(True)
+                    continue
                 if act == "fullscreen":
                     set_display("Windowed" if dset.display == "Fullscreen" else "Fullscreen"); continue
                 if act and act.startswith("band_"):
@@ -2592,8 +3051,9 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
         pad_r = state.get("pad_r") or PAD_R
         sphero_drive = b and not bots.is_star_wars(b.d.model) and getattr(b, "panel", "drive") == "drive"
         on_drive = (b and state.get("page", "droid") == "droid" and b.mode == "Drive"
-                    and not state.get("settings_for") and not state.get("confirm_sleep") and not state.get("show_sensors")
-                    and (bots.is_star_wars(b.d.model) or sphero_drive) and pad_c)
+                    and not state.get("confirm_sleep") and not state.get("show_sensors")
+                    and (bots.is_star_wars(b.d.model) or sphero_drive) and pad_c
+                    and not state.get("ai_lock"))
         hold_boost_r = (state.get("_hold_rects") or {}).get("boost") or HOLD_BOOST
         hold_rev_r = (state.get("_hold_rects") or {}).get("reverse") or HOLD_REV
         if is_android():
@@ -2601,6 +3061,13 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
             hold_rev_r = hold_rev_r.inflate(8, 16)
         state["hold_boost"] = bool(on_drive and mdown and hold_boost_r.collidepoint(mp)) or (b is not None and kb.pressed("boost", pygame.key.get_pressed(), pygame.key.key_code))
         state["hold_reverse"] = bool(on_drive and mdown and hold_rev_r.collidepoint(mp)) or (b is not None and kb.pressed("reverse", pygame.key.get_pressed(), pygame.key.key_code))
+        ptt_r = state.get("_ptt_rect")
+        ptt_now = bool(ptt_r and mdown and ptt_r.collidepoint(mp))
+        if ptt_now != bool(state.get("_ptt_held_mouse")):
+            state["_ptt_held_mouse"] = ptt_now
+            state["_ptt_held"] = ptt_now
+            if not selftest_frames:
+                ai_sess.push_to_talk(ptt_now)
         if on_drive and mdown and (state.get("pad_drag") or math.hypot(mp[0] - pad_c[0], mp[1] - pad_c[1]) < pad_r):
             state["pad_drag"] = True
             vx, vy = (mp[0] - pad_c[0]) / pad_r, (mp[1] - pad_c[1]) / pad_r
@@ -2621,7 +3088,7 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
         else:
             state["pad_drag"] = False; state["pad_vec"] = (0, 0)
         hit = state.get("mx_hit")
-        if hit and (mdown or pygame.mouse.get_pressed()[2]) and not state.get("settings_for"):
+        if hit and (mdown or pygame.mouse.get_pressed()[2]):
             ox, oy = hit["origin"]; cell = hit["cell"]; panx, pany = hit["pan"]
             if ox <= mp[0] < ox + hit["vis"] * cell and oy <= mp[1] < oy + hit["vis"] * cell:
                 gx = int((mp[0] - ox) / cell) + panx
@@ -2655,8 +3122,8 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
                 drive[id(ab)] = [state["aim_h"], 0, False]
         for x in list(brains()):
             h, sp, had = drive[id(x)]
-            if state.get("aim") is x:
-                x.update(dt, h, 0, False); continue
+            if state.get("aim") is x or state.get("ai_lock") or getattr(x, "ai_lock", False):
+                x.control(dt, h, 0, False); continue
             x.control(dt, h, sp, had)
             if frame % 600 == 0:
                 x.p.save()
@@ -2788,8 +3255,7 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
             pygame.draw.rect(screen, ((45, 70, 110) if sel else (40, 46, 66)) if is_sw else ((20, 60, 64) if sel else (24, 40, 44)), r, border_radius=10)
             if sel:
                 pygame.draw.rect(screen, ACC if is_sw else (0, 196, 180), r, 2, border_radius=10)
-            bots.draw_icon(screen, pygame, x.d.model, r.right - 78, y + 8, 22)
-            button((r.right - 40, y + 6, 32, 26), "⚙" if False else "Set", (lambda x=x: state.__setitem__("settings_for", x)), col=(160, 160, 255), f=FS)
+            bots.draw_icon(screen, pygame, x.d.model, r.right - 42, y + 8, 22)
             buttons.append((r, (lambda i=i: state.__setitem__("active", i))))
             pads = [str(n + 1) for n, iid in enumerate(sorted(joys)) if pad_target(iid) is x]
             text("F%d  %s" % (i + 1, x.d.name), (42, y + 4), F)
@@ -2811,6 +3277,8 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
             draw_keys()
         elif state.get("page") == "band":
             draw_band()
+        elif state.get("page") == "ai":
+            draw_ai()
         elif b and not bots.is_star_wars(b.d.model):
             state["mx_hit"] = None
             def _ui():
@@ -2818,7 +3286,8 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
                         "F": F, "FB": FB, "FS": FS, "panel": getattr(b, "panel", "drive"), "state": state,
                         "disconnect": disconnect, "ask_sleep": ask_sleep, "aim_toggle": aim_toggle,
                         "apply_led": apply_led, "editor_for": editor_for, "flush_matrix": flush_matrix,
-                        "CANVAS": CANVAS, "buttons": buttons}
+                        "CANVAS": CANVAS, "buttons": buttons,
+                        "set_surface": set_surface, "set_bot_mode": set_bot_mode, "draw_ai": draw_ai}
             rui.draw(_ui())
         elif b:
             state["pad_c"] = PAD_C; state["pad_r"] = PAD_R; state["mx_hit"] = None
@@ -2850,7 +3319,7 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
             text("Heading %d" % hd, (cx - 40, cy + 44), FS, DIM)
             for i, m in enumerate(modes.MODES):
                 sel = b.mode == m
-                button((346 + i * 110, 266, 104, 28), ("> " if sel else "") + modes.MODE_LABELS.get(m, m), (lambda m=m, b=b: b.set_mode(m)),
+                button((346 + i * 110, 266, 104, 28), ("> " if sel else "") + modes.MODE_LABELS.get(m, m), (lambda m=m, b=b: set_bot_mode(b, m)),
                        col=(0, 220, 255) if sel else (90, 110, 150), f=FS)
             if b.mode == "Drive":
                 # driving pad (drag with the mouse), like the original app's drive pad
@@ -2871,14 +3340,8 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
                     pygame.draw.circle(screen, (160, 160, 255), (int(fx), sl.centery), 11)
                     text("Dome  %d" % b.dome, (sl.x, sl.y - 20), FS, DIM)
                     button(DOME_CENTRE, "Centre", b.centre_dome, col=(160, 160, 255), f=FS)
-            elif b.mode == "Patrol":
-                text("Patrol: roams by itself, backs off when it bumps,", (346, 340), FS)
-                text("emotes now and then. Any key/stick stops it.", (346, 358), FS)
-                running_p = b.auto is not None
-                button((346, 390, 160, 34), "Stop patrol" if running_p else "Start patrol", (lambda b=b: b.set_mode("Drive") if b.auto else b.set_mode("Patrol")), col=(255, 130, 130) if running_p else (0, 200, 140))
-                button((516, 390, 160, 34), "Patrol ALL", (lambda: [x.set_mode("Patrol") for x in brains() if bots.is_star_wars(x.d.model)]), col=(0, 200, 140))
-                button((346, 432, 160, 34), "Stop ALL", (lambda: [x.set_mode("Drive") for x in brains() if bots.is_star_wars(x.d.model)]), col=(255, 130, 130))
-                text("Phase: %s" % (getattr(b.auto, "phase", "-") if b.auto else "stopped"), (346, 480), F, DIM)
+            elif b.mode == "AI":
+                draw_ai()
             elif b.mode == "Path":
                 text("Draw a path (start = droid, up = droid's forward):", (346, 340), FS)
                 pygame.draw.rect(screen, (22, 26, 40), CANVAS, border_radius=8)
@@ -2975,6 +3438,7 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
             disp_lbl += "  (Back)" if dset.display == "Fullscreen" else "  (tap)"
         else:
             disp_lbl += "  (F11)"
+        button((880, 510, 268, 30), "< Back" if state.get("page") == "ai" else "AI settings", lambda: toggle_page("ai"), col=(0, 200, 180), f=FS)
         button((880, 548, 268, 30), "< Back" if state.get("page") == "log" else "Debug log", lambda: toggle_page("log"), col=(200, 200, 120), f=FS)
         button((880, 586, 268, 30), disp_lbl, lambda: set_display(dispmod.next_mode(dset.display)), col=(160, 160, 255), f=FS)
         button((880, 624, 268, 30), "< Back" if state.get("page") == "keys" else "Keybinds", lambda: toggle_page("keys"), col=(0, 200, 255), f=FS)
@@ -3018,67 +3482,6 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
                         "apply_led": apply_led, "editor_for": editor_for, "flush_matrix": flush_matrix,
                         "CANVAS": CANVAS, "buttons": buttons}
             rui.draw_sensors_overlay(_ui(), b)
-        sf = state.get("settings_for")
-        if sf:
-            if sf not in brains():
-                state["settings_for"] = None
-            else:
-                buttons.clear()
-                ov = pygame.Surface((W, H), pygame.SRCALPHA); ov.fill((0, 0, 0, 160)); screen.blit(ov, (0, 0))
-                is_ball = carpet.is_ball(sf.d.model)
-                r_ = pygame.Rect(340, 140 if is_ball else 190, 520 if is_ball else 500, 500 if is_ball else 350)
-                pygame.draw.rect(screen, PANEL, r_, border_radius=14); pygame.draw.rect(screen, ACC, r_, 2, border_radius=14)
-                text("%s settings" % sf.d.name, (360, r_.y + 26), FB)
-                def tog(attr, sf=sf):
-                    setattr(sf.p, attr, not getattr(sf.p, attr)); sf.p.save()
-                    log("[%s] %s = %s" % (sf.d.name, attr, getattr(sf.p, attr)))
-                def tog_idle(sf=sf):
-                    sf.p.onboard_idle = not sf.p.onboard_idle; sf.p.save(); sf.d.set_onboard_idle(sf.p.onboard_idle)
-                def all_off(sf=sf):
-                    v = not (sf.p.human_on or sf.p.droid_on)
-                    sf.p.human_on = sf.p.droid_on = v; sf.p.save()
-                def set_surface(key, sf=sf):
-                    sf.p.surface = key
-                    sf.p.save()
-                    if getattr(sf, "assist", None) is not None:
-                        sf.assist.reset()
-                    log("[%s] surface = %s" % (sf.d.name, key))
-                y0 = r_.y + 86
-                if hasattr(sf.d, "diagnose"):
-                    button((r_.right - 170, r_.y + 52, 150, 28), "Motor test (log)", sf.d.diagnose, col=(255, 190, 70), f=FS)
-                text("Firmware: %s    Battery: %s" % (getattr(sf.d, "firmware", None) or "?", ("%d%%" % sf.d.get_battery()) if sf.d.get_battery() is not None else "?"), (360, r_.y + 58), FS, DIM)
-                if is_ball:
-                    text("Surface", (360, y0), F)
-                    text("Carpet and Rug start gently from a standstill so the inner cart doesn't flip.", (360, y0 + 22), FS, DIM)
-                    cur = carpet.normalize_preset(getattr(sf.p, "surface", "hard"))
-                    for i, key in enumerate(carpet.PRESETS):
-                        on = cur == key
-                        button((360 + i * 122, y0 + 44, 116, 32), carpet.LABELS[key],
-                               (lambda k=key: set_surface(k)),
-                               col=(0, 200, 120) if on else (120, 120, 130), f=FS)
-                    y0 += 92
-                rows = [("Human interactions", "Reacts to being picked up, put down, nudged, spun", "human_on")]
-                if bots.is_star_wars(sf.d.model):
-                    rows.append(("Droid interactions", "Reacts to your other connected droids", "droid_on"))
-                else:
-                    text("Sphero robots don't use droid-to-droid pairing. Only one can be connected.", (360, y0), FS, DIM)
-                    y0 += 28
-                for i, (lab, sub, attr) in enumerate(rows):
-                    yy = y0 + i * 56
-                    text(lab, (360, yy), F); text(sub, (360, yy + 24), FS, DIM)
-                    on = getattr(sf.p, attr)
-                    button((r_.right - 110, yy + 4, 90, 34), "ON" if on else "OFF", (lambda a=attr: tog(a)), col=(0, 200, 120) if on else (120, 120, 130))
-                yy = y0 + len(rows) * 56 + 8
-                text(("On-board idle animations: always on" if sf.d.model in ONBOARD_IDLE_MODELS else "On-board idle animations: not on %s" % PRETTY.get(sf.d.model, sf.d.model)), (360, yy), FS, DIM)
-                anyon = sf.p.human_on or sf.p.droid_on
-                by = r_.bottom - 84
-                button((360, by, 210, 36), "All interactions OFF" if anyon else "All interactions ON", all_off, col=(255, 130, 130) if anyon else (0, 200, 120), f=FS)
-                text("Saved in this droid's memory; re-sent on every connect.", (360, r_.bottom - 36), FS, DIM)
-                if getattr(sf.d, "volume", None) is not None and sf.d.model in ("R2D2", "R2Q5"):
-                    text("Volume %d%%" % (sf.d.volume * 100 // 255), (590, by + 10), FS)
-                    button((680, by, 30, 30), "-", lambda sf=sf: sf.d.set_volume(max(0, sf.d.volume - 32)), col=(160, 160, 255), f=FS)
-                    button((714, by, 30, 30), "+", lambda sf=sf: sf.d.set_volume(min(255, sf.d.volume + 32)), col=(160, 160, 255), f=FS)
-                button((r_.right - 90, by, 70, 36), "Done", lambda: state.__setitem__("settings_for", None), col=(180, 180, 180))
         cs = state.get("confirm_sleep")
         if cs:
             if cs not in brains():
@@ -3112,6 +3515,13 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
                 rs.append(DOME_SLIDER.inflate(0, 20))
             state["layout_rects"] = [tuple(r) for r in rs]
             import tempfile as _tf; pygame.image.save(window, os.path.join(_tf.gettempdir(), "layout_%dx%d.png" % tuple(layout_size)))
+        if not selftest_frames:
+            try:
+                ai_sess.tick()
+                if frame % 6 == 0:
+                    ai_sess.desktop_wake_tick()
+            except Exception as e:
+                log_rate("ai-tick", "AI tick: %s" % e, 5)
         pygame.display.flip()
         clock.tick(60)
         frame += 1
@@ -3124,9 +3534,8 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
             if 20 < frame < 85 and frame % 5 == 0 and bs_["band"]:
                 bs_["band"].events.append(random.choice(bandmod.GESTURES))
             if frame == 78 and brains():
-                state["settings_for"] = brains()[0]
+                state["page"] = "ai"
             if frame == 80:
-                state["settings_for"] = None
                 state["page"] = "log"
             if frame == 86:
                 state["page"] = "keys"
@@ -3213,18 +3622,24 @@ def selftest():
             if d.speed == 0:
                 break
         d.simulate_bump(); b.last_react = 0; b.update(0.1, 0, 0, False)
-        check(b.p.bumps == 1 and any(c[0] == "emote" for c in d.calls), "nudge reaction %s" % m)
+        check(b.p.bumps == 1 and not any(c[0] == "emote" for c in d.calls) and "bump" in b.signals, "bump counted without auto-emote %s" % m)
         b.next_idle = 0; n = len(d.calls); b.update(0.1, 0, 0, False)
-        check((len(d.calls) > n) == (m not in ONBOARD_IDLE_MODELS), "idle: app-side for BB-8, on-board for %s" % m)
+        check(len(d.calls) == n, "no automatic idle emotes %s" % m)
     # modes
     import modes
     d = MockDroid("BOLT", "m"); b = Brain(d, Personality("m", path + "m"))
-    b.set_mode("Patrol"); moved = 0
+    b.set_mode("AI"); b.start_ai_roam(); moved = 0
     for i in range(200):
         b.control(0.05, 0, 0, False); moved += d.speed > 0
-    check(moved > 0 and b.auto is not None, "patrol roams by itself")
-    d.simulate_bump(); b.control(0.05, 0, 0, False); check(b.auto.phase == "backup", "patrol backs up after bump")
-    b.control(0.05, 0, 100, True); check(b.auto is None and b.mode == "Drive", "input stops patrol")
+    check(moved > 0 and b.auto is not None, "AI free roam wanders by itself")
+    d.simulate_bump(); b.control(0.05, 0, 0, False); check(b.auto.phase == "backup", "AI free roam backs up after a bump")
+    b.control(0.05, 0, 100, True)
+    check(b.mode == "AI" and b.auto is not None and getattr(b.auto, "paused", False), "manual input pauses roam but stays in AI mode")
+    # Hey BOLT lock stops motion immediately even if roam is running
+    b.auto.paused = False; b.ai_lock = True
+    b.control(0.05, 0, 80, True)
+    check(d.speed == 0 and b.mode == "AI", "AI lock zeros drive on Hey BOLT")
+    b.ai_lock = False
     segs = modes.path_to_segments([(0, 100), (0, 0), (100, 0)])
     check(len(segs) == 2 and abs(segs[0][0]) < 1 and abs(segs[1][0] - 90) < 1, "path -> headings")
     b.mode = "Path"; b.path_points = [(0, 100), (0, 0), (100, 0)]; b.start_path(); hs = set()
@@ -3240,10 +3655,11 @@ def selftest():
         b.control(0.05, 0, 0, False); sp.append(d.speed)
     check(120 in sp and ("emote", "Happy") in d.calls and b.auto is None, "playback replays drive + emote")
     bs2 = [Brain(MockDroid(m, "p" + m), Personality("p" + m, path + "p" + m)) for m in SUPPORTED]
-    for x in bs2: x.set_mode("Patrol")
+    for x in bs2:
+        x.set_mode("AI"); x.start_ai_roam()
     for i in range(100):
         for x in bs2: x.control(0.05, 0, 0, False)
-    check(all(x.auto for x in bs2), "multi-droid patrol")
+    check(all(x.auto and x.mode == "AI" for x in bs2), "AI free roam can run on each bot")
     # force band (gesture detector with synthetic accelerometer data, cubes, games)
     import band as bandmod
     def flick(axis, sign):
@@ -3401,11 +3817,11 @@ def selftest():
     check(okc and fd.tries == 3 and any("Retrying" in m and "3/5" in m for m in msgs), "connect retries with status")
     fd2 = FlakyDroid(); fd2.tries = -99; time.sleep = lambda x: None; ok2 = fd2.connect(timeout=1, attempts=3); time.sleep = _sl
     check(not ok2 and fd2.tries == -96, "connect gives up after 3 attempts")
-    pp = path + "toggles"; pq = Personality("tg", pp); pq.human_on = False; pq.save()
-    check(Personality("tg", pp).human_on is False, "interaction toggle persists")
-    d = MockDroid("R2D2", "quiet"); b = Brain(d, Personality("tg", pp)); b.greet(); b.next_idle = 0; b.update(0.1, 0, 0, False)
+    pp = path + "toggles"; pq = Personality("tg", pp); pq.surface = "carpet"; pq.save()
+    check(Personality("tg", pp).surface == "carpet", "surface preset persists")
+    d = MockDroid("BOLT", "quiet"); b = Brain(d, Personality("tg", pp)); b.greet(); b.next_idle = 0; b.update(0.1, 0, 0, False)
     d.simulate_bump(); b.last_react = 0; b.update(0.1, 0, 0, False); b.pet()
-    check(not any(c[0] == "emote" for c in d.calls), "human interactions off: no automatic emotes")
+    check(not any(c[0] == "emote" for c in d.calls), "no automatic human-interaction emotes")
     b.emote("Happy"); check(("emote", "Happy") in d.calls, "manual emotes still work")
     pi = path + "idle"; d = MockDroid("R2D2", "idl"); b = Brain(d, Personality("idl", pi)); b.p.onboard_idle = False; b.greet()
     check(("idle_anim", True) in d.calls, "on-board idle always switched ON at connect")
@@ -3415,7 +3831,27 @@ def selftest():
     d = MockDroid("R2D2", "rv"); b = Brain(d, Personality("rv", path + "rv")); b.control(0.1, 0, -150, True)
     check(d.speed == -150, "reverse drives backwards (negative speed)")
     d.aim("start"); d.aim(45); d.aim("done"); check([c for c in d.calls if c[0] == "aim"] == [("aim", "start"), ("aim", 45), ("aim", "done")], "aim calibration commands")
-    check(modes.MODES == ["Drive", "Patrol", "Path"], "original app modes only")
+    check(modes.MODES == ["Drive", "AI", "Path"] and "Patrol" not in modes.MODES, "AI mode replaces Patrol")
+    import ai_mode as _ai, mic as _mic, bots as _bots
+    hit, rest = _ai.split_wake("hey bolt what time is it")
+    check(hit and "time" in rest, "wake word splits off the question")
+    check(_ai.split_wake("hello there")[0] is False, "non-wake speech is ignored")
+    chunks = _ai.chunk_for_matrix("This is a slightly longer BOLT answer than twenty five chars.")
+    check(chunks and all(len(c) <= 25 for c in chunks) and len(chunks) >= 2, "answers are chunked to 25 characters")
+    check("***" in _ai.redact("key sk-abcdefghijklmnopqrstuvwxyz"), "API keys are redacted")
+    check(_ai.mask_key("AIzaSYDummies12345678")[4] == "•", "API key is masked in the UI")
+    check(not any(tuple(_ai.DEFAULT_AI_LED) == tuple(c) for _n, c in _bots.LED_COLORS), "AI attention colour is not a Drive LED preset")
+    check(_ai.DEFAULTS["ai_on"] is False and _ai.DEFAULTS["free_roam"] is False, "AI mode and free roam are off by default")
+    check(_ai.DEFAULTS["mic_device"] is None, "mic uses the device default unless overridden")
+    m = _mic.Mic()
+    check(hasattr(m, "devices") and hasattr(m, "level"), "mic handle exposes devices and a level")
+    # Attention lights only apply on demand, then restore
+    db = MockDroid("BOLT", "led"); bb = Brain(db, Personality("led", path + "ledai"))
+    db.lights((255, 40, 40)); db.calls.clear()
+    _ai.apply_attention_lights(bb, (0, 255, 255))
+    check(("led", (0, 255, 255)) in db.calls and any(c[0] == "matrix" and c[1][0] == "fill" for c in db.calls), "attention fills the matrix and LEDs")
+    _ai.restore_lights(bb)
+    check(db.led_color == (255, 40, 40), "normal LEDs are restored after attention")
     from spherov2.sphero_edu import SpheroEduAPI as _A
     check(all(hasattr(_A, n) for n in ("reset_aim", "set_back_led", "get_distance")), "aim/distance API present")
     import battery as bm
@@ -3559,11 +3995,12 @@ def selftest():
     b5.update(0.05, 90, 200, True)
     check(d5.speed == 200 and b5.assist is None, "R2 walking droids are unchanged (no surface ramp)")
     d = MockDroid("R2D2", "hu"); b = Brain(d, Personality("hu", path + "hu")); d.calls.clear()
-    d.simulate("pickup"); b.update(0.1, 0, 0, False); check(any(c[0] == "emote" for c in d.calls) and "pickup" in b.signals, "human interaction: reacts to pick-up")
-    b.p.human_on = False; d.calls.clear(); b.last_react = 0; d.simulate("spin"); b.update(0.1, 0, 0, False); check(not any(c[0] == "emote" for c in d.calls), "human interactions off: no reaction")
+    d.simulate("pickup"); b.update(0.1, 0, 0, False); check("pickup" in b.signals and not any(c[0] == "emote" for c in d.calls), "pickup is a sensor signal only, no auto-emote")
+    d.calls.clear(); b.last_react = 0; d.simulate("spin"); b.update(0.1, 0, 0, False); check("spin" in b.signals and not any(c[0] == "emote" for c in d.calls), "spin is a sensor signal only, no auto-emote")
     d = MockDroid("R2D2", "cd"); b = Brain(d, Personality("cd", path + "cd")); b.turn_dome(90); b.centre_dome()
     check(b.dome == 0 and d.calls[-1][0] in ("dome", "dome_to") and d.calls[-1][1] == 0, "centre dome sends 0")
     import keybinds as _kb; check(_kb.DEFAULTS["reverse"][1] == "r" and _kb.DEFAULTS["aim"][1] == "h" and "dome_centre" not in _kb.DEFAULTS, "keybinds include reverse/aim and omit R2 dome")
+    check(_kb.DEFAULTS["push_to_talk"][1] == "v" and _kb.DEFAULTS["cycle_surface"][1] == "f7", "AI PTT is V and surface cycle is F7")
     import bandprobe as bp
     from spherov2.controls.v2 import Packet as _P2
     check(all(bp.v2_packet(d_, c_, i) == _P2(0x0A, d_, c_, i, None, None, bytearray()).build() for i, (d_, c_, _) in enumerate(bp.V2_QUERIES)), "band probe: v2 query packets match spherov2")

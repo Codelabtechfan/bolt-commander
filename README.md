@@ -4,7 +4,7 @@
   <img src="packaging/bolt-commander.png" alt="BOLT Commander thunderbolt icon" width="160" height="160">
 </p>
 
-Unofficial fan app for **Sphero BOLT** and **Sphero BOLT+**. Drive, aim, draw on the matrix / LCD, watch sensors, rebind keys, and use a controller or a Force Band.
+Unofficial fan app for **Sphero BOLT** and **Sphero BOLT+**. Drive, aim, draw on the matrix / LCD, watch sensors, rebind keys, use a controller or a Force Band, and (optionally) talk to the bot with Hey BOLT AI mode.
 
 Made by **Cookie Gamer**. Not made by or connected to Sphero. Spun off from [Bot Commander](https://github.com/Codelabtechfan/bot-commander) so the BOLT and BOLT+ can have their own app, with the same look and the same connection fixes.
 
@@ -13,12 +13,15 @@ Every GitHub release includes a Windows exe, Linux packages (a Debian `.deb`, an
 ## Features
 - Connects only to Sphero BOLT (`SB-xxxx`) and BOLT+ (`BP-xxxx`), with equal support and no bias
 - BOLT 8x8 RGB LED matrix drawer and a separate BOLT+ 128x128 LCD drawer
-- Aim, drive, surface presets (including the carpet fix), expressions and LEDs
+- Aim, drive, surface presets (including the carpet fix) on the Drive screen, expressions and LEDs
+- Optional **AI mode** (off by default) on the Drive tab where Patrol used to be: say **Hey BOLT** (or hold **V** / Push to talk), the bot stops, listens, and scrolls a short answer on the BOLT 8x8 or BOLT+ screen
+- Paste an API key in **AI settings** (Google Gemini is the recommended free option; OpenAI-compatible providers such as Groq are supported). The key stays on this device only
+- Optional **Free roam** in AI mode: the bot wanders gently and turns away from bumps, then stops immediately for Hey BOLT and resumes afterwards
 - All sensors on for both models
 - Rebindable keyboard controls, plus game controllers
 - Force Band control of the BOLT (push, pull, turn)
 - Demo BOLT and Demo BOLT+ buttons so you can try the screens without hardware
-- Debug log with Probe band, Save log, Copy and Share
+- Debug log with Motor test, Probe band, Save log, Copy and Share
 - Display / fullscreen options, including Chromebook-friendly Android
 - In-app update checker pointed at this repo
 
@@ -65,7 +68,7 @@ Saves go in `$XDG_CONFIG_HOME/bolt-commander` or `~/.config/bolt-commander`. Tha
 
 ## How to use (Android / Chromebook)
 1. Install `BoltCommander-<version>.apk` (sideload). On a Chromebook, use the Android container, not Linux / Crostini — Crostini usually cannot see Bluetooth.
-2. Allow Bluetooth (and Location on Android 11 and older — the app does not read your GPS; Android treats a BLE scan as a location scan).
+2. Allow Bluetooth (and Location on Android 11 and older — the app does not read your GPS; Android treats a BLE scan as a location scan). If you want Hey BOLT / push-to-talk, also allow the Microphone permission.
 3. Wake the BOLT or BOLT+, close the official Sphero app, and press **SCAN**.
 4. Keyboard, controllers and the Force Band work the same as on desktop.
 
@@ -78,8 +81,10 @@ Saves stay in the app's private storage. They are kept when you install a newer 
 - **A/D** or left/right: turn
 - **Shift**: boost    **R**: reverse    **Q/E**: speed -/+
 - **1–9**: expressions    **H**: aim    **Space**: stop    **Esc**: disconnect
+- **V**: push to talk (AI)    **F7**: cycle surface (hard / carpet / rug / outdoor)
 - **F11**: display mode
 - Open **Keybinds** to change any of these, including controller buttons
+- AI mode lives on the Drive tab (the middle button, where Patrol used to be). You can also open **AI settings** without a bot connected, to paste a key first
 - Force Band: push to drive forward, pull to reverse, left/right to turn
 
 ## Android notes

@@ -122,7 +122,7 @@ Version: ${VERSION}
 Section: games
 Priority: optional
 Architecture: ${DEB_ARCH}
-Depends: bluez
+Depends: bluez, libportaudio2
 Installed-Size: ${SIZE_KB}
 Maintainer: Cookie Gamer <Codelabtechfan@users.noreply.github.com>
 Homepage: https://github.com/Codelabtechfan/bolt-commander
@@ -145,7 +145,7 @@ pkgdesc='Unofficial fan app for Sphero BOLT and BOLT+'
 arch=('x86_64')
 url='https://github.com/Codelabtechfan/bolt-commander'
 license=('custom')
-depends=('bluez' 'bluez-utils')
+depends=('bluez' 'bluez-utils' 'portaudio')
 source=("BoltCommander-linux-x86_64.tar.gz::https://github.com/Codelabtechfan/bolt-commander/releases/download/v\${pkgver}/BoltCommander-linux-x86_64.tar.gz")
 sha256sums=('${SHA256}')
 install=bolt-commander.install

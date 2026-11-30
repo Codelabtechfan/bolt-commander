@@ -160,6 +160,14 @@ def normalize_preset(value, carpet_on=None):
     return "hard"
 
 
+
+def next_preset(current):
+    """Cycle hard -> carpet -> rug -> outdoor -> hard."""
+    cur = normalize_preset(current)
+    i = PRESETS.index(cur) if cur in PRESETS else 0
+    return PRESETS[(i + 1) % len(PRESETS)]
+
+
 def preset_settings(preset):
     return SETTINGS[normalize_preset(preset)]
 

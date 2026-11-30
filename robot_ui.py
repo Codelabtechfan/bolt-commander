@@ -88,19 +88,18 @@ def _draw_drive(ui, b, th):
     kx, ky = ui["state"].get("pad_vec", (0, 0))
     pygame.draw.circle(screen, th["acc"], (int(pad_c[0] + kx * pad_r), int(pad_c[1] + ky * pad_r)), 16)
     ui["text"]("Drive pad", (pad_c[0] - 30, pad_c[1] + pad_r + 4), ui["FS"], th["dim"])
-    # modes (patrol / path) - no Patrol ALL
-    import modes
+    # modes: Drive, AI (replaces Patrol), Draw & Drive
+    import modes, carpet as _carpet
     x0, y0 = 346, 216
     for i, m in enumerate(modes.MODES):
         sel = b.mode == m
+        setm = ui.get("set_bot_mode") or (lambda m=m, b=b: b.set_mode(m))
         ui["button"]((x0 + i * 110, y0, 104, 26), ("> " if sel else "") + modes.MODE_LABELS.get(m, m),
-                     (lambda m=m, b=b: b.set_mode(m)), col=th["acc"] if sel else (80, 90, 96), f=ui["FS"])
-    if b.mode == "Patrol":
-        running_p = b.auto is not None
-        ui["text"]("Patrol: this robot only (Sphero robots do not group-patrol).", (346, 250), ui["FS"], th["dim"])
-        ui["button"]((346, 274, 160, 30), "Stop patrol" if running_p else "Start patrol",
-                     (lambda b=b: b.set_mode("Drive") if b.auto else b.set_mode("Patrol")),
-                     col=(255, 130, 130) if running_p else th["acc"])
+                     (lambda m=m, b=b, setm=setm: setm(b, m)), col=th["acc"] if sel else (80, 90, 96), f=ui["FS"])
+    if b.mode == "AI":
+        drawer = ui.get("draw_ai")
+        if drawer:
+            drawer(ui, b, th)
     elif b.mode == "Path":
         ui["text"]("Draw a path on the canvas. Up on screen is this robot's forward.", (346, 250), ui["FS"], th["dim"])
         CANVAS = ui["CANVAS"]
@@ -120,6 +119,18 @@ def _draw_drive(ui, b, th):
             bx, by = 560 + (i % 5) * 52, 272 + (i // 5) * 32
             ui["button"]((bx, by, 48, 26), name[:6], (lambda rgb=rgb, name=name, b=b: ui["apply_led"](b, rgb, name)),
                          col=rgb if rgb != (0, 0, 0) else (60, 60, 60), f=ui["FS"])
+        # Surface presets used to live in the Set menu. F7 cycles them.
+        if _carpet.is_ball(b.d.model) and ui.get("set_surface"):
+            # Sit under the LED chips (those start at x=560, y=272) so the layout selftest stays clean.
+            ui["text"]("Surface  (F7 cycles)", (346, 338), ui["FS"], th["dim"])
+            cur = _carpet.normalize_preset(getattr(b.p, "surface", "hard"))
+            for i, key in enumerate(_carpet.PRESETS):
+                on = cur == key
+                ui["button"]((346 + i * 80, 356, 76, 26), _carpet.LABELS[key].split()[0],
+                             (lambda k=key, b=b: ui["set_surface"](b, k)),
+                             col=th["acc"] if on else (90, 100, 110), f=ui["FS"])
+            if cur in ("carpet", "rug"):
+                ui["text"]("Starts gently so the inner cart doesn't flip on a shag.", (346, 386), ui["FS"], th["dim"])
     # Aim / boost / reverse - shared actions, placed on the right of this panel
     aiming = ui["state"].get("aim") is b
     ui["button"]((690, 400, 140, 32), "Done aiming" if aiming else "Aim", lambda b=b: ui["aim_toggle"](b),
