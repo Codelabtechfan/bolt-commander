@@ -120,10 +120,13 @@ def install_safe_fonts(pygame_mod=None):
     if pygame_mod is None:
         import pygame as pygame_mod
     font_mod = pygame_mod.font
-    if _PATCHED and getattr(font_mod, "_bc_safe_text", False):
+    # pygame.quit()+init can restore the original constructors; re-wrap if needed.
+    if getattr(font_mod.Font, "_bc_safe_text", False) and getattr(font_mod.SysFont, "_bc_safe_text", False):
         return
     orig_font = font_mod.Font
     orig_sys = font_mod.SysFont
+    if getattr(orig_font, "_bc_safe_text", False):
+        return
 
     def Font(*args, **kwargs):
         return SafeFont(orig_font(*args, **kwargs))

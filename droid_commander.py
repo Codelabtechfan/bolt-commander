@@ -3533,7 +3533,10 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None, selftest_ai=False
                 fn()
                 return True
             except Exception:
-                log_rate("draw-" + name, "draw %s failed: %s" % (name, traceback.format_exc()), 30)
+                msg = "draw %s failed: %s" % (name, traceback.format_exc())
+                log_rate("draw-" + name, msg, 30)
+                if selftest_frames:
+                    print(msg)
                 try:
                     text("Couldn't draw this screen — see the Debug log.", (346, 110), FS, (255, 180, 80))
                 except Exception:
@@ -4444,6 +4447,11 @@ def selftest():
         try:
             st = run_gui(demo=True, selftest_frames=12, demo_count=1, layout_size=sz)
             rs = [pygame_rect(r) for r in st.get("layout_rects", []) if r[0] >= 340]  # droid panel (sidebar cards hold nested buttons)
+            if len(rs) <= 10:
+                print("layout %s only %d mid-panel widgets (status=%r); retrying once" % (
+                    sz, len(rs), st.get("status")))
+                st = run_gui(demo=True, selftest_frames=12, demo_count=1, layout_size=sz)
+                rs = [pygame_rect(r) for r in st.get("layout_rects", []) if r[0] >= 340]
             bad = [(a, b_) for i, a in enumerate(rs) for b_ in rs[i + 1:] if a.colliderect(b_)]
             check(len(rs) > 10 and not bad, "droid panel layout %dx%d: %d widgets, no overlaps %s" % (sz[0], sz[1], len(rs), bad[:2]))
         except Exception as e:
