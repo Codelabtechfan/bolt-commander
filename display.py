@@ -347,10 +347,12 @@ def paste_text():
             cm = activity.getSystemService(Context.CLIPBOARD_SERVICE)
             clip = cm.getPrimaryClip()
             if clip is not None and clip.getItemCount() > 0:
-                return str(clip.getItemAt(0).coerceToText(activity))
+                from ui_text import safe_text
+                return safe_text(str(clip.getItemAt(0).coerceToText(activity)))
         except Exception:
             return ""
         return ""
+    from ui_text import decode_clipboard, safe_text
     try:
         import pygame
         if hasattr(pygame, "scrap"):
@@ -360,14 +362,14 @@ def paste_text():
                 pygame.scrap.init()
             raw = pygame.scrap.get(pygame.SCRAP_TEXT)
             if raw:
-                return raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+                return decode_clipboard(raw)
     except Exception:
         pass
     try:
         import tkinter
         r = tkinter.Tk(); r.withdraw()
         t = r.clipboard_get(); r.destroy()
-        return t or ""
+        return safe_text(t or "")
     except Exception:
         pass
     for cmd in (
@@ -380,7 +382,7 @@ def paste_text():
             import subprocess
             out = subprocess.run(cmd, capture_output=True, timeout=3)
             if out.returncode == 0 and out.stdout:
-                return out.stdout.decode("utf-8", "replace")
+                return decode_clipboard(out.stdout)
         except Exception:
             continue
     return ""

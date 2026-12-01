@@ -138,7 +138,8 @@ def _draw_drive(ui, b, th):
     for key, lab, rect in (("boost", "Boost (hold)", (690, 438, 140, 32)), ("reverse", "Reverse (hold)", (690, 476, 140, 32))):
         held = ui["state"].get("hold_" + key)
         pygame.draw.rect(screen, th["acc2"] if held else (140, 130, 80), pygame.Rect(rect), border_radius=8)
-        t_ = ui["FS"].render(lab, True, (10, 12, 20)); screen.blit(t_, t_.get_rect(center=pygame.Rect(rect).center))
+        from ui_text import safe_text
+        t_ = ui["FS"].render(safe_text(lab), True, (10, 12, 20)); screen.blit(t_, t_.get_rect(center=pygame.Rect(rect).center))
         ui["state"].setdefault("_hold_rects", {})[key] = pygame.Rect(rect)
     if aiming:
         ui["text"]("AIM: turn until the back light faces you, then press Done.", (346, 630), ui["FS"], th["acc"])

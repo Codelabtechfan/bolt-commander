@@ -17,7 +17,7 @@ import urllib.request
 from compat import is_android
 from mic import SAMPLE_RATE
 
-APP_UA = "BOLT-Commander/1.1.1"
+APP_UA = "BOLT-Commander/1.1.2"
 
 
 def data_dir():
@@ -94,13 +94,41 @@ def load_settings():
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
-        if isinstance(data, dict):
-            for k in DEFAULTS:
-                if k in data:
-                    cfg[k] = data[k]
+        if not isinstance(data, dict):
+            return cfg
+        from ui_text import safe_text
+        for k, default in DEFAULTS.items():
+            if k not in data:
+                continue
+            val = data[k]
+            try:
+                if k == "led_color":
+                    cfg[k] = list(normalize_led(val))
+                elif k == "sensitivity":
+                    cfg[k] = max(0.15, min(0.95, float(val)))
+                elif k == "mic_device":
+                    if val in ("", "default"):
+                        cfg[k] = None
+                    else:
+                        cfg[k] = val
+                elif isinstance(default, bool):
+                    cfg[k] = bool(val)
+                elif isinstance(default, str) or k in ("api_key", "base_url", "model", "openai_model", "provider"):
+                    if isinstance(val, (bytes, bytearray)):
+                        from ui_text import decode_clipboard
+                        cfg[k] = decode_clipboard(val)
+                    else:
+                        cfg[k] = safe_text("" if val is None else str(val))
+                else:
+                    cfg[k] = val
+            except Exception:
+                cfg[k] = default
+        prov = str(cfg.get("provider") or "gemini").lower().strip()
+        cfg["provider"] = prov if prov in ("gemini", "openai") else "gemini"
     except FileNotFoundError:
         pass
     except Exception:
+        # Corrupt or unreadable file: keep defaults and do not crash.
         pass
     return cfg
 
@@ -123,7 +151,11 @@ def save_settings(cfg):
 
 
 def mask_key(key):
-    key = (key or "").strip()
+    try:
+        from ui_text import safe_text
+        key = safe_text(key or "").strip()
+    except Exception:
+        key = (key or "").replace("\x00", "").strip()
     if not key:
         return ""
     if len(key) <= 8:
@@ -354,7 +386,15 @@ def _ensure_vosk_model(log=None):
         try:
             import vosk  # noqa: F401
         except Exception as e:
-            _vosk_model_error = "Vosk is not installed (%s)." % e
+            _vosk_model_error = (
+                "Offline wake word isn't in this install. "
+                "Use Push to talk (hold V) with a cloud API key."
+            )
+            if log:
+                try:
+                    log("Vosk is not available: %s" % e)
+                except Exception:
+                    pass
             return None, _vosk_model_error
         if not vosk_ready():
             err = _download_vosk(log)
@@ -949,11 +989,11 @@ class AiSession:
             model, err = _ensure_vosk_model(self.log)
             self._vosk_ok = model is not None
             if err and not self._vosk_ok:
-                self.status = (
-                    "Wake word needs the offline speech model. "
-                    "Push-to-talk still works if an API key is set. %s" % err
-                )
-                self.log(err)
+                self.status = err
+                try:
+                    self.log(err)
+                except Exception:
+                    pass
             else:
                 if self.enabled:
                     self.status = "Listening for Hey BOLT."

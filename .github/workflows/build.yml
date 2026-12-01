@@ -23,7 +23,8 @@ jobs:
           --hidden-import bandprobe --hidden-import bots --hidden-import matrix
           --hidden-import robot_ui --hidden-import compat --hidden-import carpet
           --hidden-import android_bleak --hidden-import ai_mode --hidden-import mic
-          --hidden-import sounddevice --hidden-import vosk
+          --hidden-import ui_text --hidden-import sounddevice --hidden-import vosk
+          --collect-all sounddevice --collect-all vosk
           --collect-all certifi --hidden-import typing_extensions --collect-all typing_extensions
           droid_commander.py
       - name: Selftest built exe
@@ -84,7 +85,8 @@ jobs:
           --hidden-import bandprobe --hidden-import bots --hidden-import matrix
           --hidden-import robot_ui --hidden-import compat --hidden-import carpet
           --hidden-import android_bleak --hidden-import ai_mode --hidden-import mic
-          --hidden-import sounddevice --hidden-import vosk
+          --hidden-import ui_text --hidden-import sounddevice --hidden-import vosk
+          --collect-all sounddevice --collect-all vosk
           --collect-all certifi --hidden-import typing_extensions --collect-all typing_extensions
           droid_commander.py
       - name: Selftest built binary

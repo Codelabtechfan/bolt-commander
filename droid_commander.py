@@ -6,7 +6,7 @@ import carpet
 from compat import is_android
 
 APP = "BOLT Commander"
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 APP_FOLDER = "BoltCommander"
 SUPPORTED = ("BOLT", "BOLTPlus")
 ONBOARD_IDLE_MODELS = ("BB9E", "R2D2", "R2Q5")  # spherov2 Animatronic.enable_idle_animations (CID 44)
@@ -2070,10 +2070,12 @@ def wrap_text_lines(lines, font, max_w):
 
 # ---------------------------------------------------------------- GUI
 def run_gui(
-demo=False, selftest_frames=0, demo_count=1, layout_size=None):
+demo=False, selftest_frames=0, demo_count=1, layout_size=None, selftest_ai=False):
     import pygame
     import modes, band as bandmod, updater as updmod, keybinds as kbmod, matrix as mxmod, robot_ui as rui
     pygame.init()
+    import ui_text
+    ui_text.install_safe_fonts(pygame)
     pygame.joystick.init()
     try:
         install_crash_handlers()
@@ -2162,10 +2164,10 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
         try:
             f = pygame.font.SysFont(names, size, bold=bold)
             if f:
-                return f
+                return ui_text.wrap_font(f)
         except Exception:
             pass
-        return pygame.font.Font(None, size)
+        return ui_text.wrap_font(pygame.font.Font(None, size))
     F = _font("segoeui,arial,dejavusans,roboto,sans", 18)
     FB = _font("segoeui,arial,dejavusans,roboto,sans", 26, bold=True)
     FS = _font("segoeui,arial,dejavusans,roboto,sans", 14)
@@ -2214,6 +2216,14 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
     ai_cfg = ai_mode.load_settings()
     if not isinstance(ai_cfg.get("led_color"), (list, tuple)):
         ai_cfg["led_color"] = list(ai_mode.DEFAULT_AI_LED)
+    if selftest_ai:
+        # Dirty strings that used to crash Font.render. Do not write these back.
+        ai_cfg["provider"] = "openai"
+        ai_cfg["base_url"] = "https://api.groq.com/openai/v1\x00/paste"
+        ai_cfg["openai_model"] = "llama-3.1\x00-8b-instant"
+        ai_cfg["model"] = "gemini-2.0\x00-flash"
+        ai_cfg["api_key"] = "sk-ab\x00cdefghijklmnop"
+        ai_cfg["ai_on"] = False
     # Never auto-pick a named device; None means the OS default microphone.
     if ai_cfg.get("mic_device") in ("", "default"):
         ai_cfg["mic_device"] = None
@@ -2225,6 +2235,8 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
     state["_ptt_held"] = False
 
     def save_ai():
+        if selftest_ai or selftest_frames:
+            return  # never persist dirty selftest strings into the user's settings
         log._api_key = ai_cfg.get("api_key") or ""
         ai_mode.save_settings(ai_cfg)
 
@@ -2342,35 +2354,35 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
         state["status"] = "Surface: " + carpet.LABELS.get(brain.p.surface, brain.p.surface)
 
     def paste_clipboard():
+        t = ""
         try:
             import display as _disp
             if hasattr(_disp, "paste_text"):
-                t = _disp.paste_text()
-                if t:
-                    return t
+                t = _disp.paste_text() or ""
         except Exception:
-            pass
-        try:
-            import pygame as _pg
-            if hasattr(_pg, "scrap"):
-                if not _pg.scrap.get_init():
-                    _pg.scrap.init()
-                raw = _pg.scrap.get(_pg.SCRAP_TEXT)
-                if raw:
-                    return raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
-        except Exception:
-            pass
-        if is_android():
+            t = ""
+        if not t:
+            try:
+                import pygame as _pg
+                if hasattr(_pg, "scrap"):
+                    if not _pg.scrap.get_init():
+                        _pg.scrap.init()
+                    raw = _pg.scrap.get(_pg.SCRAP_TEXT)
+                    if raw:
+                        t = ui_text.decode_clipboard(raw)
+            except Exception:
+                t = ""
+        if not t and is_android():
             try:
                 from jnius import autoclass
                 ctx = autoclass("org.kivy.android.PythonActivity").mActivity
                 cm = ctx.getSystemService(ctx.CLIPBOARD_SERVICE)
                 clip = cm.getPrimaryClip()
                 if clip and clip.getItemCount() > 0:
-                    return str(clip.getItemAt(0).coerceToText(ctx))
+                    t = str(clip.getItemAt(0).coerceToText(ctx))
             except Exception:
-                pass
-        return ""
+                t = ""
+        return ui_text.safe_text(t)
 
     ai_sess = ai_mode.AiSession(
         mic_h, lambda: ai_cfg, save_ai, log,
@@ -2477,13 +2489,13 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
         if hov:
             c = tuple(min(255, x + 40) for x in c)
         pygame.draw.rect(screen, c, r, border_radius=8)
-        t = (f or F).render(label, True, (10, 12, 20) if enabled else DIM)
+        t = (f or F).render(ui_text.safe_text(label), True, (10, 12, 20) if enabled else DIM)
         screen.blit(t, t.get_rect(center=r.center))
         if enabled:
             buttons.append((r, cb))
 
     def text(s, pos, f=F, c=TXT):
-        screen.blit(f.render(s, True, c), pos)
+        screen.blit(f.render(ui_text.safe_text(s), True, c), pos)
 
     def bar(x, y, w, frac, col, label, h=16):
         pygame.draw.rect(screen, (50, 56, 76), (x, y, w, h), border_radius=6)
@@ -2764,7 +2776,9 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
         text("Heard: " + (heard or "—"), (346, y), FS, TXT if heard else dim); y += 18
         text("Answer: " + (ans or "—"), (346, y), FS, TXT if ans else dim); y += 22
         # Provider
-        prov = (ai_cfg.get("provider") or "gemini").lower()
+        prov = str(ai_cfg.get("provider") or "gemini").lower()
+        if prov not in ("gemini", "openai"):
+            prov = "gemini"
         def set_prov(name):
             ai_cfg["provider"] = name
             if name == "gemini" and not (ai_cfg.get("model") or "").lower().startswith("gemini"):
@@ -3109,14 +3123,14 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
                     kb.set_pad(act, ev.button)
             elif ev.type == getattr(pygame, "TEXTINPUT", -1) and state.get("ai_focus"):
                 field = state["ai_focus"]
-                ch = getattr(ev, "text", "") or ""
+                ch = ui_text.safe_text(getattr(ev, "text", "") or "")
                 if ch:
                     if field == "api_key":
                         ai_cfg["api_key"] = (ai_cfg.get("api_key") or "") + ch
                     elif field == "base_url":
                         ai_cfg["base_url"] = (ai_cfg.get("base_url") or "") + ch
                     else:
-                        key = "model" if (ai_cfg.get("provider") or "gemini") == "gemini" else "openai_model"
+                        key = "model" if str(ai_cfg.get("provider") or "gemini").lower() == "gemini" else "openai_model"
                         ai_cfg[key] = (ai_cfg.get(key) or "") + ch
                     save_ai()
             elif ev.type == pygame.KEYUP:
@@ -3514,14 +3528,30 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
         # middle: active droid
         text(state["status"], (330, 74), FS, TXT)
         pygame.draw.rect(screen, PANEL, (330, 96, 520, 608), border_radius=12)
+        def _draw_guard(name, fn):
+            try:
+                fn()
+                return True
+            except Exception:
+                log_rate("draw-" + name, "draw %s failed: %s" % (name, traceback.format_exc()), 30)
+                try:
+                    text("Couldn't draw this screen — see the Debug log.", (346, 110), FS, (255, 180, 80))
+                except Exception:
+                    pass
+                try:
+                    state["status"] = "Couldn't draw the %s screen. The error is in the Debug log." % name
+                except Exception:
+                    pass
+                return False
+
         if state.get("page") == "log":
-            draw_log()
+            _draw_guard("log", draw_log)
         elif state.get("page") == "keys":
-            draw_keys()
+            _draw_guard("keys", draw_keys)
         elif state.get("page") == "band":
-            draw_band()
+            _draw_guard("band", draw_band)
         elif state.get("page") == "ai":
-            draw_ai()
+            state["ai_draw_ok"] = _draw_guard("AI settings", draw_ai)
         elif b and not bots.is_star_wars(b.d.model):
             state["mx_hit"] = None
             def _ui():
@@ -3531,7 +3561,7 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
                         "apply_led": apply_led, "editor_for": editor_for, "flush_matrix": flush_matrix,
                         "CANVAS": CANVAS, "buttons": buttons,
                         "set_surface": set_surface, "set_bot_mode": set_bot_mode, "draw_ai": draw_ai}
-            rui.draw(_ui())
+            state["ai_draw_ok"] = _draw_guard("droid", lambda: rui.draw(_ui()))
         elif b:
             state["pad_c"] = PAD_C; state["pad_r"] = PAD_R; state["mx_hit"] = None
             p = b.p
@@ -3777,6 +3807,19 @@ demo=False, selftest_frames=0, demo_count=1, layout_size=None):
         clock.tick(60)
         frame += 1
         if selftest_frames:  # exercise the band screens in the self-test
+            if selftest_ai and frame == 1 and brains():
+                bot = brains()[0]
+                set_bot_mode(bot, "AI")
+                bot.panel = "drive"
+                ai_sess.status = "Vosk is not installed ([WinError 2] missing\x00 vosk)"
+                ai_sess.heard = "hey bolt\x00 how are you"
+                ai_sess.answer = "hello\x00 world"
+                def _dirty_mics():
+                    return [
+                        {"id": None, "name": "Default microphone"},
+                        {"id": 1, "name": "Microphone (Realtek\x00 High Definition)"},
+                    ]
+                mic_h.devices = _dirty_mics
             if frame == 20:
                 state["page"] = "band"; bs_["band"] = bandmod.DemoBand(); bs_["band"].connect()
             for fr, tb in ((25, "Control"), (40, "Data Cubes"), (55, "Reflex"), (70, "Duel")):
@@ -4337,7 +4380,66 @@ def selftest():
     kbm2 = kbm.Keybinds(path + "keys2")
     check(kbm2.action_for_key("g") == "led_next" and kbm2.action_for_key("f8") == "sensors" and not kbm2.conflicts(), "new keybinds for LED/display/sensors")
 
+    import ui_text as _uit
+    check(_uit.safe_text("hello\x00world") == "helloworld" and _uit.safe_text("a\t\nb") == "a  b",
+          "safe_text strips NULs and turns tabs/newlines into spaces")
+    check(_uit.safe_text(None) == "" and "\x00" not in _uit.safe_text("ok\x00\x07"),
+          "safe_text handles None and other control characters")
+    utf16 = "https://api.groq.com/openai/v1".encode("utf-16-le") + b"\x00\x00"
+    check(_uit.decode_clipboard(utf16) == "https://api.groq.com/openai/v1",
+          "Windows UTF-16 clipboard bytes decode without NULs")
+    check(_uit.decode_clipboard(b"https://example.com\x00") == "https://example.com",
+          "CF_TEXT trailing NUL is stripped")
+    import ai_mode, tempfile as _tfa
+    _ai_tmp = _tfa.mkdtemp()
+    _real_dd = ai_mode.data_dir
+    ai_mode.data_dir = lambda: _ai_tmp
+    try:
+        badp = ai_mode.settings_path()
+        open(badp, "w", encoding="utf-8").write("{not json")
+        cfg = ai_mode.load_settings()
+        check(cfg.get("provider") == "gemini" and cfg.get("api_key") == "",
+              "corrupt ai_settings.json falls back to defaults without crashing")
+        good = dict(ai_mode.DEFAULTS)
+        good["provider"] = "openai"
+        good["base_url"] = "https://api.groq.com/openai/v1\u0000/x"
+        good["api_key"] = "sk-ab\u0000cd"
+        json.dump(good, open(badp, "w", encoding="utf-8"))
+        # rewrite with real \u0000 via json
+        good["base_url"] = "https://api.groq.com/openai/v1\u0000/x"
+        # The above is a unicode escape in THIS file's source once written as \\u0000 vs \u0000
+        cfg = ai_mode.load_settings()
+        check("\x00" not in (cfg.get("base_url") or "") and "\x00" not in (cfg.get("api_key") or ""),
+              "ai_settings strings are sanitized on load")
+    finally:
+        ai_mode.data_dir = _real_dd
+        _shm.rmtree(_ai_tmp, ignore_errors=True)
+    try:
+        import vosk as _vosk  # noqa: F401
+        check(True, "vosk package imports")
+    except Exception as e:
+        if getattr(sys, "frozen", False):
+            check(False, "vosk package imports in the frozen build: %s" % e)
+        else:
+            check(True, "vosk package optional in the source tree (%s)" % type(e).__name__)
+
     os.environ.setdefault("SDL_VIDEODRIVER", "dummy"); os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+    # Font.render must accept strings that used to crash the AI tab
+    try:
+        import pygame as _pg
+        _pg.font.init()
+        _uit.install_safe_fonts(_pg)
+        fnt = _pg.font.Font(None, 24)
+        img = fnt.render("hello\x00world & key sk-ab\x00cd", True, (255, 255, 255))
+        check(img is not None and img.get_width() > 0, "font renderer accepts strings containing NULs after sanitizing")
+    except Exception as e:
+        check(False, "font renderer accepts strings containing NULs after sanitizing: %r" % e)
+    try:
+        st_ai = run_gui(demo=True, selftest_frames=18, demo_count=1, selftest_ai=True)
+        check(st_ai.get("ai_draw_ok") is not False and len(st_ai.get("brains") or []) == 0,
+              "AI tab draws with demo bots and NUL characters without crashing")
+    except Exception as e:
+        traceback.print_exc(); check(False, "AI tab draw: %r" % e)
     for sz in ((960, 540), (1024, 576), (1280, 720), (1920, 1080)):
         try:
             st = run_gui(demo=True, selftest_frames=12, demo_count=1, layout_size=sz)
@@ -4347,7 +4449,7 @@ def selftest():
         except Exception as e:
             traceback.print_exc(); check(False, "layout %s: %r" % (sz, e))
     try:
-        st = run_gui(demo=True, selftest_frames=90, demo_count=1)
+        st = run_gui(demo=True, selftest_frames=90, demo_count=1, selftest_ai=True)
         check(st.get("fallback_ok"), "display switching survives a failing mode (falls back to Windowed)")
         check(len(st["brains"]) == 0, "GUI ran 90 frames with a demo BOLT and disconnected cleanly")
     except Exception as e:

@@ -39,6 +39,9 @@ def run_checks(root):
     java_cb = os.path.join(root, "packaging", "android", "bleak-java", "com", "github", "hbldh", "bleak")
     modes, _ = _read(root, "modes.py")
     display, _ = _read(root, "display.py")
+    uitext, _ = _read(root, "ui_text.py")
+    workflow, _ = _read(root, ".github", "workflows", "build.yml")
+
 
     def has(text, *needles):
         return bool(text) and all(n in text for n in needles)
@@ -115,6 +118,11 @@ def run_checks(root):
     # Scan still filters to BOLT / BOLT+ only
     check(has(main, 'SUPPORTED = ("BOLT", "BOLTPlus")'),
           "scope: SUPPORTED is BOLT and BOLT+ only")
+
+    check(has(uitext, "def safe_text", "def install_safe_fonts", "def decode_clipboard")
+          and has(main, "install_safe_fonts", "_draw_guard")
+          and has(workflow or "", "--collect-all vosk", "--collect-all sounddevice", "hidden-import ui_text"),
+          "v1.1.2: NUL-safe font draws, draw guards, Vosk/sounddevice native libs collected")
 
     lines = [("PASS " if ok else "FAIL ") + name for ok, name in CHECKS]
     return all(ok for ok, _ in CHECKS), lines

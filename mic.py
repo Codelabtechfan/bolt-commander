@@ -64,7 +64,11 @@ class Mic:
             for i, dev in enumerate(sd.query_devices()):
                 if int(dev.get("max_input_channels") or 0) <= 0:
                     continue
-                name = str(dev.get("name") or "Mic %d" % i)
+                try:
+                    from ui_text import safe_text
+                    name = safe_text(dev.get("name") or "Mic %d" % i)
+                except Exception:
+                    name = str(dev.get("name") or "Mic %d" % i).replace("\x00", "")
                 if name in seen:
                     continue
                 seen.add(name)
