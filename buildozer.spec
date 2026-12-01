@@ -29,7 +29,7 @@ android.ndk = 25b
 android.accept_sdk_license = True
 # Phones (arm64) + Chromebooks / emulators (x86_64)
 android.archs = arm64-v8a, x86_64
-android.permissions = INTERNET,ACCESS_NETWORK_STATE,BLUETOOTH,BLUETOOTH_ADMIN,ACCESS_FINE_LOCATION,ACCESS_COARSE_LOCATION,BLUETOOTH_SCAN,BLUETOOTH_CONNECT,RECORD_AUDIO
+android.permissions = INTERNET,ACCESS_NETWORK_STATE,BLUETOOTH,BLUETOOTH_ADMIN,ACCESS_FINE_LOCATION,ACCESS_COARSE_LOCATION,BLUETOOTH_SCAN,BLUETOOTH_CONNECT,RECORD_AUDIO,WAKE_LOCK
 # Do not use android.features: p4a v2024.01.21 does not accept --feature.
 # uses-feature required=false (Chromebook / no telephony) is injected by p4a_hook.py.
 android.supports_screens = small,normal,large,xlarge

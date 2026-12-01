@@ -43,6 +43,13 @@ def run_checks(root):
     def has(text, *needles):
         return bool(text) and all(n in text for n in needles)
 
+    def _sensor_fn(text):
+        if not text or 'def _read_sensors' not in text:
+            return ''
+        start = text.find('def _read_sensors')
+        end = text.find('\n    def ', start + 1)
+        return text[start:end if end > start else start + 4000]
+
     # 1. typing_extensions missing on Android
     check(has(spec, "typing_extensions") and has(req, "typing_extensions")
           and has(apkchk, "typing_extensions"),
@@ -84,11 +91,16 @@ def run_checks(root):
           and ("API 33" in (bleak or "") or "Android 13+" in (bleak or "") or "writeCharacteristic(char, byte[]" in (bleak or "")),
           "fix6: write-without-response, API 33 write overloads, call_soon_threadsafe")
 
-    # 7. stops responding after 1-2 minutes
-    check(has(main, "def _keep_alive", "will_auto-reconnect" if False else "auto-reconnect",
+    # 7. stops responding after a few minutes
+    check(has(main, "def _keep_alive", "auto-reconnect",
               ">= 0.07", "qsize() >= 20", "timeout=2.0", "needs_reconnect")
-          and has(main, "def _patch_toy_timeouts", "rewake"),
-          "fix7: keep-alive/re-wake, 14Hz drive coalescing, queue cap, 2s waits, auto-reconnect, stall watch")
+          and has(main, "def _patch_toy_timeouts", "rewake",
+                  "def should_stall_reconnect", "def _heartbeat_line", "def _start_stall_watch",
+                  "No response from", "PARTIAL_WAKE_LOCK", "ack=False")
+          and "try_get(api.get_luminosity," in (main or "")
+          and "try_get(api.get_luminosity_direct" not in _sensor_fn(main)
+          and has(spec, "WAKE_LOCK"),
+          "fix7: keep-alive/re-wake, 14Hz drive coalescing, queue cap, 2s waits, auto-reconnect, stall watch, no luminosity_direct poll, Android wake lock")
 
     # 8. reverse flipping / roly-poly
     check(has(main, "DriveFlags.BACKWARD", "uses_true_reverse")

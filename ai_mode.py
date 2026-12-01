@@ -17,7 +17,7 @@ import urllib.request
 from compat import is_android
 from mic import SAMPLE_RATE
 
-APP_UA = "BOLT-Commander/1.1.0"
+APP_UA = "BOLT-Commander/1.1.1"
 
 
 def data_dir():

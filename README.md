@@ -100,3 +100,6 @@ Almost everything in the desktop app is in the Android build.
 Unofficial fan app by Cookie Gamer. Not affiliated with Sphero. Uses no official Sphero artwork. The thunderbolt icon is original to this project.
 
 The Bluetooth connection code carries over the Bot Commander fixes for Android BLE (ClassLoader / HandlerThread, notifications, write-without-response, keep-alive, and true reverse).
+
+v1.1.1 keeps the robot awake and recovers if the link goes quiet: keep-alive pings, sleep re-wake, 14 Hz drive coalescing, 2-second command waits, and auto-reconnect were already in 1.1.0. This release stops polling a blocking light-sensor command that could freeze the worker, treats only real write acknowledgements as proof the robot is responding, logs a heartbeat every 30 seconds (so **Save log** shows last ack / notify / write times), and automatically reconnects if the app is still “connected” but has had no write ack and no sensor notifications for more than 10 seconds. The status line then says **No response from … — reconnecting…**. On Android / Chromebook the app holds a partial wake lock while a real BOLT is connected so the system is less likely to freeze Bluetooth after a few idle minutes.
+
